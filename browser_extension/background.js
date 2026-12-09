@@ -1,9 +1,10 @@
 const SERVER_BASE = "http://78.154.103.46:11903";
-const BUS_STOP_OFFSET_MIN = 3; // смещение от конечной «Колхозный рынок» до ост. «Детская библиотека»
+const BUS_STOP_OFFSET_MIN = 3; // смещение от конечной до ост. «Детская библиотека» (Первомайская, 26)
 const HHMM_RE = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
 const WEEKDAY_KWS = ["будн", "пн-пт", "пн–пт", "рабоч", "weekday", "workday", "mon"];
 const WEEKEND_KWS = ["выходн", "сб-вс", "сб–вс", "суббот", "воскрес", "weekend", "sat", "sun"];
-const FORWARD_KWS = ["дорогин", "якутов", "иглин", "шакш"];
+const TARGET_DIR_KWS = ["дорогин", "шакш"];
+const EXCLUDE_DEST_KWS = ["якутов", "колхозн"];
 
 async function postJson(path, payload) {
   const res = await fetch(`${SERVER_BASE}${path}`, {
@@ -104,14 +105,14 @@ function extract2GisInitialState(html) {
   return null;
 }
 
-function collectTimesFromObj(root) {
+function collectSingleBranchTimes(root) {
   const wd = [];
   const we = [];
   const gen = [];
   const seen = new WeakSet();
 
   function walk(node, bucket, depth) {
-    if (depth > 14 || node == null) return;
+    if (depth > 12 || node == null) return;
     if (typeof node === "string") {
       const matches = node.match(HHMM_RE);
       if (matches && matches.length) {
@@ -149,6 +150,19 @@ function collectTimesFromObj(root) {
   return { wd, we, gen };
 }
 
+function isExcludedDirection(destText) {
+  const low = String(destText || "").toLowerCase();
+  if (!low) return false;
+  // Исключаем рейсы с конечной «Якутова» или «Колхозный рынок»
+  if (EXCLUDE_DEST_KWS.some((k) => low.includes(k))) {
+    // Если явно указано «до Дорогино» / «→ Дорогино» без Якутова как конечной — не исключаем
+    const endsWithTarget = /(?:до|→|->|-|—)\s*(?:д\.\s*)?(?:дорогино|шакша)/i.test(low);
+    const endsWithExcluded = /(?:до|→|->|-|—)\s*(?:ул\.\s*)?(?:якутова|колхозный рынок)/i.test(low);
+    if (endsWithExcluded || !endsWithTarget) return true;
+  }
+  return false;
+}
+
 function parse2GisHtml(html, offsetMin = 0) {
   if (!html || !html.includes("165")) return null;
   const state = extract2GisInitialState(html);
@@ -163,23 +177,66 @@ function parse2GisHtml(html, offsetMin = 0) {
         for (const el of node) search(el, depth + 1);
         return;
       }
+
       const nameVal = String(
         node.name || node.route_name || node.number || node.short_name || node.routeNumber || ""
       ).trim();
       if (/^(?:автобус\s*)?165$/i.test(nameVal)) {
-        const { wd, we, gen } = collectTimesFromObj(node);
-        const wdN = normalizeTimes(wd.length >= 4 ? wd : gen, offsetMin);
-        const weN = normalizeTimes(we.length >= 4 ? we : (gen.length >= 4 ? gen : wd), offsetMin);
-        if (wdN.length >= 4) {
-          let score = wdN.length;
+        // Если внутри карточки маршрута есть подветки (directions / variants / routes),
+        // оцениваем каждую ветку отдельно, чтобы НЕ склеивать 6 подмаршрутов в один список!
+        const subBranches = [];
+        for (const key of ["directions", "variants", "branches", "schedules", "items"]) {
+          if (Array.isArray(node[key]) && node[key].length > 0 && typeof node[key][0] === "object") {
+            subBranches.push(...node[key]);
+          }
+        }
+        const units = subBranches.length > 0 ? subBranches : [node];
+
+        for (const unit of units) {
+          let destStr = "";
           try {
-            const blob = JSON.stringify(node).toLowerCase();
-            if (FORWARD_KWS.some((k) => blob.includes(k))) score += 25;
-            if (blob.includes("детская библиотека")) score += 15;
+            destStr = [
+              unit.direction,
+              unit.to_name,
+              unit.destination,
+              unit.target,
+              unit.title,
+              unit.subtitle,
+              unit.description,
+              node.direction,
+              node.to_name,
+              node.destination
+            ]
+              .filter(Boolean)
+              .join(" ");
           } catch (e) {}
-          candidates.push({ score, weekdays: wdN, weekends: weN.length >= 4 ? weN : wdN });
+
+          if (isExcludedDirection(destStr)) continue;
+
+          const { wd, we, gen } = collectSingleBranchTimes(unit);
+          const wdN = normalizeTimes(wd.length >= 4 ? wd : gen, offsetMin);
+          const weN = normalizeTimes(we.length >= 4 ? we : (gen.length >= 4 ? gen : wd), offsetMin);
+          if (wdN.length < 4) continue;
+
+          // Отсекаем склеенные "мусорные" массивы с нереалистичным интервалом 5-10 мин (> 45 рейсов в день)
+          if (wdN.length > 48) continue;
+
+          let score = 10;
+          const unitBlob = (destStr + " " + JSON.stringify(unit).slice(0, 1200)).toLowerCase();
+          if (TARGET_DIR_KWS.some((k) => unitBlob.includes(k))) score += 45;
+          if (unitBlob.includes("первомайская, 26") || unitBlob.includes("детская библиотека")) score += 20;
+          if (EXCLUDE_DEST_KWS.some((k) => unitBlob.includes(k))) score -= 35;
+          // Предпочитаем адекватную одиночную ветку (10–38 рейсов)
+          if (wdN.length >= 8 && wdN.length <= 38) score += 15;
+
+          candidates.push({
+            score,
+            weekdays: wdN,
+            weekends: weN.length >= 4 ? weN : wdN
+          });
         }
       }
+
       for (const v of Object.values(node)) {
         if (v && typeof v === "object") search(v, depth + 1);
       }
@@ -188,16 +245,9 @@ function parse2GisHtml(html, offsetMin = 0) {
     search(state, 0);
     if (candidates.length) {
       candidates.sort((a, b) => b.score - a.score);
+      // Берём СТРОГО ОДНУ лучшую ветку до Дорогино, не склеивая остальные!
       return { weekdays: candidates[0].weekdays, weekends: candidates[0].weekends };
     }
-  }
-
-  // Лёгкий regex-фоллбэк вокруг "165"
-  const idx = html.indexOf('"165"');
-  if (idx !== -1) {
-    const frag = html.slice(Math.max(0, idx - 300), Math.min(html.length, idx + 5000));
-    const list = normalizeTimes(frag.match(HHMM_RE) || [], offsetMin);
-    if (list.length >= 4) return { weekdays: list, weekends: list };
   }
   return null;
 }
@@ -210,53 +260,52 @@ function parsePortalHtml(html, offsetMin = BUS_STOP_OFFSET_MIN) {
     .replace(/\s+/g, " ")
     .trim();
 
-  const weekdaysRaw = [];
-  const weekendsRaw = [];
-  const forwardGeneric = [];
-  const allGeneric = [];
+  const candidates = [];
+  const chunks = cleaned.split(/(?=(?:будн|выходн|рабоч|пн[–-]пт|сб[–-]вс|направлен|дорогино|шакш|якутов|колхозн))/i);
 
-  const chunks = cleaned.split(/(?=(?:будн|выходн|рабоч|пн[–-]пт|сб[–-]вс|колхозн|якутов|дорогино))/i);
+  let bestWd = [];
+  let bestWe = [];
   for (let chunk of chunks) {
-    if (chunk.length > 3500) chunk = chunk.slice(0, 3500);
-    const ctx = chunk.slice(0, 260).toLowerCase();
+    if (chunk.length > 2600) chunk = chunk.slice(0, 2600);
+    const ctx = chunk.slice(0, 220).toLowerCase();
     const times = chunk.match(HHMM_RE) || [];
     if (ctx.includes("текущее время") && times.length <= 2) continue;
-    if (times.length < 3) continue;
+    if (times.length < 4) continue;
+    if (isExcludedDirection(ctx)) continue;
 
-    const isReverse =
-      (ctx.includes("до колхозн") || ctx.includes("в сторону колхозн") || ctx.includes("→ колхозн")) &&
-      !["до якутов", "до дорогино", "до иглино", "→ якутов", "→ дорог", "→ иглин"].some((k) => ctx.includes(k));
-    if (isReverse) continue;
+    const effOffset = cleaned.toLowerCase().includes("расписание остановки детская библиотека") ? 0 : offsetMin;
+    const norm = normalizeTimes(times, effOffset);
+    if (norm.length < 4 || norm.length > 48) continue;
 
-    const isForward = FORWARD_KWS.some((k) => ctx.includes(k)) || ctx.includes("колхозный рынок");
     const hasWe = WEEKEND_KWS.some((k) => ctx.includes(k));
     const hasWd = WEEKDAY_KWS.some((k) => ctx.includes(k));
+    const hasTarget = TARGET_DIR_KWS.some((k) => ctx.includes(k));
 
-    if (hasWe && !hasWd) weekendsRaw.push(...times);
-    else if (hasWd && !hasWe) weekdaysRaw.push(...times);
-    else if (isForward) forwardGeneric.push(...times);
-    else allGeneric.push(...times);
+    if (hasWe && !hasWd && (!bestWe.length || hasTarget)) {
+      bestWe = norm;
+    } else if (hasWd && !hasWe && (!bestWd.length || hasTarget)) {
+      bestWd = norm;
+    } else {
+      candidates.push({ score: (hasTarget ? 40 : 10) + Math.min(norm.length, 36), times: norm });
+    }
   }
 
-  const effOffset = cleaned.toLowerCase().includes("расписание остановки детская библиотека") ? 0 : offsetMin;
-  const wd = normalizeTimes(
-    weekdaysRaw.length ? weekdaysRaw : (forwardGeneric.length ? forwardGeneric : allGeneric),
-    effOffset
-  );
-  const we = normalizeTimes(
-    weekendsRaw.length ? weekendsRaw : (forwardGeneric.length ? forwardGeneric : (weekdaysRaw.length ? weekdaysRaw : allGeneric)),
-    effOffset
-  );
-  if (wd.length >= 4) {
-    return { weekdays: wd, weekends: we.length >= 4 ? we : wd };
+  if (bestWd.length >= 4) {
+    return { weekdays: bestWd, weekends: bestWe.length >= 4 ? bestWe : bestWd };
+  }
+  if (candidates.length) {
+    candidates.sort((a, b) => b.score - a.score);
+    const single = candidates[0].times;
+    return { weekdays: single, weekends: bestWe.length >= 4 ? bestWe : single };
   }
   return null;
 }
 
 async function fetchBus165InBackground() {
-  // 1) Прямые запросы к 2ГИС (остановка Детская библиотека и маршрут 165)
+  // 1) Прямые запросы к 2ГИС: остановка «Детская библиотека» (Первомайская, 26) -> Дорогино/Шакша
   const gisTargets = [
     { url: "https://2gis.ru/ufa/station/2393323281055814", offset: 0, label: "2gis" },
+    { url: "https://2gis.ru/ufa/search/%D0%94%D0%B5%D1%82%D1%81%D0%BA%D0%B0%D1%8F%20%D0%B1%D0%B8%D0%B1%D0%BB%D0%B8%D0%BE%D1%82%D0%B5%D0%BA%D0%B0%20%D0%9F%D0%B5%D1%80%D0%B2%D0%BE%D0%BC%D0%B0%D0%B9%D1%81%D0%BA%D0%B0%D1%8F%2026?m=56.0775%2C54.8195%2F17", offset: 0, label: "2gis" },
     { url: "https://2gis.ru/ufa/route/2393143076755373", offset: BUS_STOP_OFFSET_MIN, label: "2gis" }
   ];
   for (const t of gisTargets) {
@@ -267,7 +316,7 @@ async function fetchBus165InBackground() {
     }
   }
 
-  // 2) Резервные открытые порталы (bustime.ru / wikiroutes.info) с пересчётом +3 мин до Детской библиотеки
+  // 2) Резервные открытые порталы (bustime.ru / wikiroutes.info) — строго одна ветка в сторону Дорогино
   const portalTargets = [
     { url: "https://bustime.ru/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN, label: "bustime" },
     { url: "https://ru.busti.me/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN, label: "bustime" },

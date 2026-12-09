@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Ufa Sync v1.2 (Алга + Автобус 165)",
-  "version": "1.2.0",
-  "description": "Фоновая синхронизация расписания автобуса №165 (2ГИС/Bustime) и баланса карты Алга с PWA-сервером.",
+  "name": "Ufa Sync v1.3 (Ocean Edition)",
+  "version": "1.3.0",
+  "description": "Фоновая синхронизация расписания автобуса №165 (Детская библиотека → Дорогино) и баланса карты Алга с PWA-сервером.",
   "permissions": [
     "storage",
     "tabs"

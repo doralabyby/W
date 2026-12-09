@@ -1122,6 +1122,7 @@ def _bus_source_label(source: str) -> str:
         "ufatransport": "UfaTransport (авто)",
         "client_sync": "Синхронизация с телефона",
         "2gis_extension": "Расширение 2ГИС",
+        "manual_edit": "Ручной график",
     }.get(source, "Ожидание синхронизации")
 
 
@@ -1347,7 +1348,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v10 — HEADLESS BUS SYNC + EXTENSION v1.2.0)
+# HTML / PWA ИНТЕРФЕЙС (v11 — DEEP OCEAN × APEX PREDATORS 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1355,31 +1356,34 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#090708" />
+  <meta name="theme-color" content="#040D14" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Уфа 165 • Crimson Apex</title>
+  <title>Уфа 165 • Deep Ocean</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <style>
     :root {
-      --bg: #090708;
-      --card: #120E10;
-      --card-elevated: #1A1316;
-      --border: rgba(255, 30, 39, 0.35);
-      --border-soft: rgba(255, 30, 39, 0.18);
-      --crimson: #FF1E27;
-      --crimson-dark: #6B000D;
-      --crimson-soft: rgba(255, 30, 39, 0.16);
-      --text: #F8F5F6;
-      --text-soft: #D6C7CB;
-      --muted: #937E84;
+      --bg: #040D14;
+      --card: #091924;
+      --card-elevated: #0E2333;
+      --border: rgba(0, 212, 255, 0.25);
+      --border-soft: rgba(0, 212, 255, 0.14);
+      --accent: #00D4FF;
+      --accent-mid: #38BDF8;
+      --accent-dark: #004E7C;
+      --accent-soft: rgba(0, 212, 255, 0.14);
+      --text: #EEF9FF;
+      --text-soft: #B8D9EA;
+      --muted: #6C93AA;
       --green-soft: rgba(34, 197, 94, 0.16);
-      --blue-soft: rgba(56, 189, 248, 0.16);
+      --blue-soft: rgba(56, 189, 248, 0.18);
       --amber: #FBBF24;
       --amber-soft: rgba(251, 191, 36, 0.16);
+      --danger: #FB7185;
+      --danger-soft: rgba(251, 113, 133, 0.16);
       --nav-height: 74px;
     }
 
@@ -1399,18 +1403,19 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     body {
       background-image:
-        radial-gradient(circle at 12% 0%, rgba(255, 30, 39, 0.14) 0%, transparent 40%),
-        radial-gradient(circle at 92% 16%, rgba(107, 0, 13, 0.2) 0%, transparent 42%);
+        radial-gradient(circle at 14% 0%, rgba(0, 212, 255, 0.13) 0%, transparent 42%),
+        radial-gradient(circle at 88% 18%, rgba(0, 78, 124, 0.28) 0%, transparent 46%),
+        linear-gradient(180deg, #040D14 0%, #05131E 55%, #030A10 100%);
     }
 
-    /* Водяной знак акулы на фоне (без тяжёлых фильтров) */
-    .shark-watermark {
+    /* Полупрозрачный океанический водяной знак с хищником (без тяжёлых фильтров) */
+    .ocean-watermark {
       position: fixed;
-      right: -34px;
-      bottom: 84px;
-      width: 300px;
-      height: 170px;
-      opacity: 0.05;
+      right: -24px;
+      bottom: 76px;
+      width: 340px;
+      height: 200px;
+      opacity: 0.06;
       pointer-events: none;
       z-index: 0;
     }
@@ -1420,31 +1425,48 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       z-index: 1;
       max-width: 520px;
       margin: 0 auto;
-      padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(var(--nav-height) + 26px + env(safe-area-inset-bottom, 0px));
+      padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(var(--nav-height) + 26px + env(safe-area-inset-bottom, 0px));
     }
 
-    /* TOPBAR */
+    /* OCEAN PANORAMA TOPBAR */
     .topbar {
+      position: relative;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
-      margin-bottom: 16px;
-      padding: 2px;
+      margin-bottom: 14px;
+      padding: 14px 14px;
+      border-radius: 10px 22px 10px 22px;
+      border: 1px solid var(--border);
+      background: linear-gradient(180deg, #051624 0%, #072236 52%, #04131F 100%);
+      overflow: hidden;
+      box-shadow: 0 10px 26px -16px rgba(0, 212, 255, 0.35);
+    }
+
+    .ocean-panorama {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
     }
 
     .brand-row {
+      position: relative;
+      z-index: 2;
       display: flex;
       align-items: center;
       gap: 10px;
     }
 
-    .shark-emblem {
-      width: 40px;
-      height: 40px;
-      border-radius: 6px 14px 6px 14px;
-      background: linear-gradient(145deg, rgba(255, 30, 39, 0.22), #120E10);
-      border: 1px solid var(--border);
+    .apex-emblem {
+      width: 42px;
+      height: 42px;
+      border-radius: 8px 15px 8px 15px;
+      background: linear-gradient(145deg, rgba(0, 212, 255, 0.22), #061824);
+      border: 1px solid rgba(0, 212, 255, 0.38);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1452,7 +1474,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     .brand-date {
-      font-size: 18.5px;
+      font-size: 18px;
       font-weight: 900;
       letter-spacing: -0.4px;
       color: #fff;
@@ -1466,11 +1488,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       align-items: center;
       gap: 8px;
       font-size: 11.5px;
-      color: var(--muted);
+      color: var(--text-soft);
       font-weight: 600;
     }
 
-    /* Пульсирующие красные кольца сонара вокруг индикатора Онлайн */
+    /* Пульсирующие биолюминесцентные кольца сонара */
     .sonar-wrap {
       position: relative;
       width: 10px;
@@ -1484,7 +1506,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: var(--crimson);
+      background: var(--accent);
       position: relative;
       z-index: 2;
     }
@@ -1492,7 +1514,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       position: absolute;
       inset: 0;
       border-radius: 50%;
-      border: 1.5px solid var(--crimson);
+      border: 1.5px solid var(--accent);
       opacity: 0;
       animation: sonarPing 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
       will-change: transform, opacity;
@@ -1509,11 +1531,13 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     .icon-btn {
+      position: relative;
+      z-index: 2;
       width: 42px;
       height: 42px;
-      border-radius: 6px 14px 6px 14px;
-      border: 1px solid var(--border);
-      background: linear-gradient(145deg, rgba(255, 30, 39, 0.14), #120E10);
+      border-radius: 8px 15px 8px 15px;
+      border: 1px solid rgba(0, 212, 255, 0.35);
+      background: linear-gradient(145deg, rgba(0, 212, 255, 0.16), #071926);
       color: #fff;
       display: inline-flex;
       align-items: center;
@@ -1529,12 +1553,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     /* CARDS — 60 FPS, без тяжёлого блюра */
     .card {
       position: relative;
-      background: linear-gradient(160deg, #181114 0%, var(--card) 58%, #0E0A0C 100%);
+      background: linear-gradient(160deg, #0D2232 0%, var(--card) 58%, #07141E 100%);
       border: 1px solid var(--border);
-      border-radius: 6px 22px 6px 22px;
+      border-radius: 8px 22px 8px 22px;
       padding: 16px;
       margin-bottom: 14px;
-      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9);
+      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(0, 212, 255, 0.08);
       overflow: hidden;
     }
 
@@ -1543,9 +1567,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       position: absolute;
       top: 0;
       left: 0;
-      width: 72px;
+      width: 84px;
       height: 2px;
-      background: linear-gradient(90deg, var(--crimson), transparent);
+      background: linear-gradient(90deg, var(--accent), transparent);
       pointer-events: none;
     }
 
@@ -1560,7 +1584,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       overflow: hidden;
     }
 
-    /* Три красные «жаберные» насечки в углу карточки Алга */
+    /* Три биолюминесцентные «жаберные» насечки в углу карточки Алга */
     .alga-gills {
       position: absolute;
       top: 11px;
@@ -1573,7 +1597,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       display: block;
       width: 3px;
       height: 18px;
-      background: linear-gradient(180deg, var(--crimson), var(--crimson-dark));
+      background: linear-gradient(180deg, var(--accent), var(--accent-dark));
       transform: skewX(-24deg);
       border-radius: 2px;
     }
@@ -1598,26 +1622,26 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       text-transform: uppercase;
       color: var(--text-soft);
     }
-    .card-label svg { color: var(--crimson); flex-shrink: 0; }
+    .card-label svg { color: var(--accent); flex-shrink: 0; }
 
     .chip {
       font-size: 11px;
       font-weight: 800;
       padding: 4px 10px;
       border-radius: 4px 10px 4px 10px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(0, 212, 255, 0.06);
+      border: 1px solid rgba(0, 212, 255, 0.16);
       color: var(--text-soft);
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
     }
     .chip.crimson {
-      background: var(--crimson-soft);
-      border-color: rgba(255, 30, 39, 0.45);
-      color: #ff6b72;
+      background: var(--accent-soft);
+      border-color: rgba(0, 212, 255, 0.4);
+      color: #7CE8FF;
     }
 
-    /* TURBO PROGRESS BAR (5s normal / 2.5s <5m) — гладкая полоса со светящимся бликом */
+    /* BIOLUMINESCENT OCEAN WAVE PROGRESS BAR (5s normal / 2.5s <5m, без плавников) */
     .turbo-bar-outer {
       position: relative;
       padding-top: 2px;
@@ -1626,9 +1650,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .turbo-track {
       position: relative;
       height: 9px;
-      border-radius: 3px 8px 3px 8px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 30, 39, 0.24);
+      border-radius: 4px 9px 4px 9px;
+      background: rgba(0, 212, 255, 0.08);
+      border: 1px solid rgba(0, 212, 255, 0.24);
       overflow: hidden;
     }
 
@@ -1636,8 +1660,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       position: relative;
       height: 100%;
       width: 0%;
-      border-radius: 2px 7px 2px 7px;
-      background: linear-gradient(90deg, #6B000D 0%, #B80018 55%, #FF1E27 100%);
+      border-radius: 3px 8px 3px 8px;
+      background: linear-gradient(90deg, #004E7C 0%, #0088C6 52%, #00D4FF 100%);
       transition: width 0.5s linear;
       overflow: hidden;
       will-change: width;
@@ -1651,8 +1675,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         -55deg,
         rgba(255, 255, 255, 0.0) 0px,
         rgba(255, 255, 255, 0.0) 7px,
-        rgba(255, 195, 198, 0.34) 7px,
-        rgba(255, 195, 198, 0.34) 13px
+        rgba(170, 243, 255, 0.34) 7px,
+        rgba(170, 243, 255, 0.34) 13px
       );
       background-size: 26px 26px;
       animation: turboStripes 5s linear infinite;
@@ -1664,9 +1688,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       background: linear-gradient(
         90deg,
         transparent 0%,
-        rgba(255, 130, 136, 0.18) 38%,
-        rgba(255, 255, 255, 0.72) 50%,
-        rgba(255, 130, 136, 0.18) 62%,
+        rgba(56, 189, 248, 0.22) 38%,
+        rgba(255, 255, 255, 0.78) 50%,
+        rgba(56, 189, 248, 0.22) 62%,
         transparent 100%
       );
       transform: translateX(-110%);
@@ -1680,9 +1704,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       right: 0;
       width: 8px;
       height: 100%;
-      background: linear-gradient(90deg, rgba(255, 140, 145, 0.15) 0%, #ffffff 100%);
+      background: linear-gradient(90deg, rgba(0, 212, 255, 0.2) 0%, #ffffff 100%);
       border-radius: 0 4px 4px 0;
-      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.85), 0 0 12px 2px rgba(255, 30, 39, 0.85);
+      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.85), 0 0 12px 2px rgba(0, 212, 255, 0.85);
     }
 
     .turbo-fill.turbo-fast::before { animation-duration: 2.5s; }
@@ -1703,7 +1727,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-size: 11px;
       font-weight: 900;
       letter-spacing: 1px;
-      color: var(--crimson);
+      color: var(--accent);
       text-transform: uppercase;
       margin-bottom: 8px;
     }
@@ -1733,9 +1757,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       display: inline-flex;
       align-items: center;
       padding: 9px 13px;
-      border-radius: 5px 14px 5px 14px;
-      background: linear-gradient(135deg, rgba(255, 30, 39, 0.24), rgba(107, 0, 13, 0.45));
-      border: 1px solid rgba(255, 30, 39, 0.55);
+      border-radius: 6px 14px 6px 14px;
+      background: linear-gradient(135deg, rgba(0, 212, 255, 0.22), rgba(0, 78, 124, 0.55));
+      border: 1px solid rgba(0, 212, 255, 0.48);
       color: #fff;
       font-size: 15px;
       font-weight: 900;
@@ -1744,8 +1768,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     .bus-countdown-pill.soon {
-      background: linear-gradient(135deg, #FF1E27, #990012);
-      border-color: #ff6b72;
+      background: linear-gradient(135deg, #00D4FF, #006EA6);
+      border-color: #9EEFFF;
+      color: #03121C;
     }
 
     .bus-countdown-pill.done {
@@ -1775,7 +1800,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .bus-mini-chip {
       background: var(--card-elevated);
       border: 1px solid var(--border-soft);
-      border-radius: 5px 12px 5px 12px;
+      border-radius: 6px 12px 6px 12px;
       padding: 9px 11px;
       display: flex;
       align-items: center;
@@ -1784,7 +1809,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-variant-numeric: tabular-nums;
     }
     .bus-mini-time { font-size: 16px; font-weight: 900; color: #fff; }
-    .bus-mini-in { font-size: 11.5px; color: #ff7b80; font-weight: 700; }
+    .bus-mini-in { font-size: 11.5px; color: var(--accent-mid); font-weight: 700; }
 
     .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .btn {
@@ -1793,7 +1818,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       justify-content: center;
       gap: 6px;
       padding: 10px 12px;
-      border-radius: 5px 13px 5px 13px;
+      border-radius: 6px 13px 6px 13px;
       border: 1px solid var(--border);
       background: var(--card-elevated);
       color: var(--text);
@@ -1804,9 +1829,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       transition: transform 0.12s ease;
     }
     .btn:active { transform: scale(0.96); }
+    .btn:disabled { opacity: 0.65; cursor: wait; }
     .btn.primary {
-      background: linear-gradient(135deg, #FF1E27 0%, #8C0010 100%);
-      border-color: rgba(255, 110, 116, 0.65);
+      background: linear-gradient(135deg, #00B8E6 0%, #00588A 100%);
+      border-color: rgba(0, 212, 255, 0.65);
       color: #fff;
     }
 
@@ -1822,7 +1848,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .seg {
       display: inline-flex;
-      background: #090708;
+      background: #040D14;
       border: 1px solid var(--border-soft);
       padding: 3px;
       border-radius: 6px 12px 6px 12px;
@@ -1839,7 +1865,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       cursor: pointer;
     }
     .seg button.active {
-      background: linear-gradient(135deg, #FF1E27, #8A0010);
+      background: linear-gradient(135deg, #00B8E6, #00588A);
       color: #fff;
     }
 
@@ -1867,10 +1893,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .week-day-btn:active { transform: scale(0.95); }
     .week-day-btn .wd-name { font-size: 11px; font-weight: 900; text-transform: uppercase; }
     .week-day-btn .wd-date { font-size: 10px; color: var(--muted); font-weight: 700; }
-    .week-day-btn.today { border-color: rgba(255, 30, 39, 0.55); }
+    .week-day-btn.today { border-color: rgba(0, 212, 255, 0.55); }
     .week-day-btn.active {
-      background: linear-gradient(135deg, #FF1E27, #8A0010);
-      border-color: #ff6b72;
+      background: linear-gradient(135deg, #00B8E6, #00588A);
+      border-color: #7CE8FF;
       color: #fff;
     }
     .week-day-btn.active .wd-date { color: rgba(255, 255, 255, 0.85); }
@@ -1886,9 +1912,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     /* Плашка перемены / до начала урока */
     .break-banner {
-      background: linear-gradient(135deg, rgba(255, 30, 39, 0.14), #1A1316);
-      border: 1px solid rgba(255, 30, 39, 0.42);
-      border-radius: 5px 14px 5px 14px;
+      background: linear-gradient(135deg, rgba(0, 212, 255, 0.13), #0E2333);
+      border: 1px solid rgba(0, 212, 255, 0.38);
+      border-radius: 6px 14px 6px 14px;
       padding: 11px 12px;
       margin-bottom: 10px;
     }
@@ -1909,7 +1935,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .break-timer {
       font-size: 13.5px;
       font-weight: 900;
-      color: #ff6b72;
+      color: var(--accent);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
@@ -1928,27 +1954,27 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       flex-direction: column;
       gap: 6px;
       padding: 12px 13px;
-      border-radius: 5px 14px 5px 14px;
+      border-radius: 6px 14px 6px 14px;
       background: var(--card-elevated);
-      border: 1px solid rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(0, 212, 255, 0.08);
       margin-bottom: 8px;
     }
     .lesson-card:last-child { margin-bottom: 0; }
     .lesson-card.past { opacity: 0.42; }
     .lesson-card.past .lesson-subj {
       text-decoration: line-through;
-      text-decoration-color: rgba(255, 30, 39, 0.55);
+      text-decoration-color: rgba(0, 212, 255, 0.5);
     }
 
-    /* Тонкое пульсирующее алое свечение рамки у текущего активного урока */
+    /* Тонкое пульсирующее биолюминесцентное свечение рамки у текущего урока */
     .lesson-card.current {
-      background: linear-gradient(145deg, rgba(255, 30, 39, 0.16), #171013);
-      border-color: rgba(255, 30, 39, 0.72);
+      background: linear-gradient(145deg, rgba(0, 212, 255, 0.16), #0B2030);
+      border-color: rgba(0, 212, 255, 0.72);
       animation: activeBorderPulse 2.6s ease-in-out infinite;
     }
     @keyframes activeBorderPulse {
-      0%, 100% { border-color: rgba(255, 30, 39, 0.45); box-shadow: 0 0 0 0 rgba(255, 30, 39, 0); }
-      50% { border-color: rgba(255, 30, 39, 0.95); box-shadow: 0 0 14px -2px rgba(255, 30, 39, 0.55); }
+      0%, 100% { border-color: rgba(0, 212, 255, 0.4); box-shadow: 0 0 0 0 rgba(0, 212, 255, 0); }
+      50% { border-color: rgba(0, 212, 255, 0.92); box-shadow: 0 0 14px -2px rgba(0, 212, 255, 0.5); }
     }
 
     .lesson-main { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -1958,7 +1984,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       width: 21px;
       height: 21px;
       border-radius: 4px 8px 4px 8px;
-      background: rgba(255, 255, 255, 0.08);
+      background: rgba(0, 212, 255, 0.1);
       color: var(--muted);
       font-size: 11px;
       font-weight: 900;
@@ -1968,14 +1994,14 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       flex-shrink: 0;
       font-variant-numeric: tabular-nums;
     }
-    .lesson-card.current .lesson-num { background: var(--crimson); color: #fff; }
+    .lesson-card.current .lesson-num { background: var(--accent); color: #03121C; }
     .lesson-time { font-size: 12px; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .lesson-card.current .lesson-time { color: #ff8085; }
+    .lesson-card.current .lesson-time { color: #7CE8FF; }
     .lesson-live-badge {
       font-size: 11px;
       font-weight: 900;
       color: #fff;
-      background: linear-gradient(135deg, #FF1E27, #8A0010);
+      background: linear-gradient(135deg, #00B8E6, #00588A);
       padding: 2px 8px;
       border-radius: 4px 8px 4px 8px;
       margin-left: auto;
@@ -1992,22 +2018,22 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-variant-numeric: tabular-nums; background: rgba(255, 255, 255, 0.08); color: var(--text);
     }
     .mark-5 { background: var(--green-soft); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
-    .mark-4 { background: var(--blue-soft); color: #60a5fa; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .mark-4 { background: var(--blue-soft); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.38); }
     .mark-3 { background: var(--amber-soft); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.35); }
-    .mark-2 { background: var(--crimson-soft); color: #ff5c63; border: 1px solid rgba(255, 30, 39, 0.45); }
+    .mark-2 { background: var(--danger-soft); color: var(--danger); border: 1px solid rgba(251, 113, 133, 0.42); }
 
     /* GRADES VIEW */
     .gpa-hero { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .gpa-big { font-size: 48px; font-weight: 900; letter-spacing: -1.8px; line-height: 1; font-variant-numeric: tabular-nums; }
     .gpa-green { color: #4ade80; }
-    .gpa-blue { color: #60a5fa; }
+    .gpa-blue { color: #38bdf8; }
     .gpa-amber { color: var(--amber); }
-    .gpa-red { color: var(--crimson); }
+    .gpa-red { color: var(--danger); }
     .gpa-stats { display: flex; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
     .stat-box {
       background: var(--card-elevated);
       border: 1px solid var(--border-soft);
-      border-radius: 5px 12px 5px 12px;
+      border-radius: 6px 12px 6px 12px;
       padding: 8px 10px;
       text-align: center;
       min-width: 56px;
@@ -2018,7 +2044,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .subject-grade-card {
       background: var(--card-elevated);
       border: 1px solid var(--border-soft);
-      border-radius: 5px 14px 5px 14px;
+      border-radius: 6px 14px 6px 14px;
       padding: 13px;
       margin-bottom: 9px;
     }
@@ -2028,30 +2054,55 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .sg-badges { display: flex; align-items: center; gap: 6px; }
     .sg-avg { font-size: 13px; font-weight: 900; padding: 3px 9px; border-radius: 4px 9px 4px 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .sg-avg.avg-green { background: var(--green-soft); color: #4ade80; }
-    .sg-avg.avg-blue { background: var(--blue-soft); color: #60a5fa; }
+    .sg-avg.avg-blue { background: var(--blue-soft); color: #38bdf8; }
     .sg-avg.avg-amber { background: var(--amber-soft); color: var(--amber); }
-    .sg-avg.avg-red { background: var(--crimson-soft); color: #ff5c63; }
-    .sg-bar { height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); overflow: hidden; margin-bottom: 9px; }
+    .sg-avg.avg-red { background: var(--danger-soft); color: var(--danger); }
+    .sg-bar { height: 5px; border-radius: 999px; background: rgba(0, 212, 255, 0.08); overflow: hidden; margin-bottom: 9px; }
     .sg-bar-fill { height: 100%; border-radius: 999px; }
     .sg-bar-fill.avg-green { background: linear-gradient(90deg, #16a34a, #4ade80); }
-    .sg-bar-fill.avg-blue { background: linear-gradient(90deg, #2563eb, #38bdf8); }
+    .sg-bar-fill.avg-blue { background: linear-gradient(90deg, #004E7C, #00D4FF); }
     .sg-bar-fill.avg-amber { background: linear-gradient(90deg, #d97706, #fbbf24); }
-    .sg-bar-fill.avg-red { background: linear-gradient(90deg, #6B000D, #FF1E27); }
+    .sg-bar-fill.avg-red { background: linear-gradient(90deg, #be123c, #fb7185); }
     .sg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
-    /* BUS GRID */
+    /* BUS GRID & EDITOR */
     .bus-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
     .bus-cell {
-      text-align: center; padding: 10px 4px; border-radius: 5px 11px 5px 11px;
-      background: var(--card-elevated); border: 1px solid rgba(255, 255, 255, 0.07);
+      text-align: center; padding: 10px 4px; border-radius: 6px 11px 6px 11px;
+      background: var(--card-elevated); border: 1px solid rgba(0, 212, 255, 0.1);
       font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--text);
     }
-    .bus-cell.past { opacity: 0.32; text-decoration: line-through; }
+    .bus-cell.past { opacity: 0.34; text-decoration: line-through; }
     .bus-cell.next {
-      background: linear-gradient(135deg, rgba(255, 30, 39, 0.28), rgba(107, 0, 13, 0.55));
-      border-color: var(--crimson);
+      background: linear-gradient(135deg, rgba(0, 212, 255, 0.28), rgba(0, 78, 124, 0.62));
+      border-color: var(--accent);
       color: #fff;
     }
+
+    .editor-label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-soft);
+      margin-bottom: 6px;
+    }
+    .editor-textarea {
+      width: 100%;
+      min-height: 78px;
+      background: #040D14;
+      color: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px 14px 8px 14px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13.5px;
+      line-height: 1.45;
+      resize: vertical;
+      margin-bottom: 12px;
+    }
+    .editor-textarea:focus { outline: none; border-color: var(--accent); }
 
     /* TABS & BOTTOM NAV (без тяжёлого блюра для 60 FPS) */
     .view-panel { display: none; }
@@ -2060,9 +2111,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .bottom-nav {
       position: fixed; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
       width: calc(100% - 24px); max-width: 496px;
-      background: #140F12;
+      background: #071520;
       border: 1px solid var(--border);
-      border-radius: 8px 22px 8px 22px;
+      border-radius: 10px 22px 10px 22px;
       padding: 6px;
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
       box-shadow: 0 14px 32px rgba(0, 0, 0, 0.9);
@@ -2076,38 +2127,38 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     .nav-item:active { transform: scale(0.95); }
     .nav-item.active {
-      background: linear-gradient(135deg, rgba(255, 30, 39, 0.26), rgba(107, 0, 13, 0.48));
+      background: linear-gradient(135deg, rgba(0, 212, 255, 0.24), rgba(0, 78, 124, 0.52));
       color: #fff;
-      box-shadow: inset 0 0 0 1px rgba(255, 30, 39, 0.45);
+      box-shadow: inset 0 0 0 1px rgba(0, 212, 255, 0.42);
     }
-    .nav-item.active svg { color: var(--crimson); }
+    .nav-item.active svg { color: var(--accent); }
 
     /* BOTTOM SHEET (без тяжёлого блюра для 60 FPS) */
     .sheet-backdrop {
-      position: fixed; inset: 0; background: rgba(6, 4, 5, 0.84);
+      position: fixed; inset: 0; background: rgba(2, 8, 14, 0.85);
       opacity: 0; pointer-events: none; transition: opacity 0.22s ease; display: flex; align-items: flex-end; justify-content: center;
       z-index: 100; padding: 0 8px calc(8px + env(safe-area-inset-bottom, 0px));
     }
     .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
     .sheet {
       width: 100%; max-width: 520px; max-height: 84vh; background: var(--card); border: 1px solid var(--border);
-      border-radius: 10px 26px 10px 26px; display: flex; flex-direction: column; overflow: hidden;
+      border-radius: 12px 26px 12px 26px; display: flex; flex-direction: column; overflow: hidden;
       transform: translateY(105%); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
       will-change: transform;
     }
     .sheet-backdrop.open .sheet { transform: translateY(0); }
-    .sheet-handle { width: 42px; height: 4px; border-radius: 999px; background: rgba(255, 30, 39, 0.5); margin: 10px auto 4px; flex-shrink: 0; }
+    .sheet-handle { width: 42px; height: 4px; border-radius: 999px; background: rgba(0, 212, 255, 0.48); margin: 10px auto 4px; flex-shrink: 0; }
     .sheet-head { padding: 8px 18px 14px; border-bottom: 1px solid var(--border-soft); display: flex; justify-content: space-between; align-items: center; font-size: 14.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.4px; }
     .sheet-close { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border); background: var(--card-elevated); color: var(--text); font-size: 15px; cursor: pointer; }
     .sheet-body { padding: 16px 18px 20px; overflow-y: auto; }
 
-    .skeleton { height: 58px; border-radius: 5px 14px 5px 14px; background: linear-gradient(90deg, rgba(255,30,39,0.05) 25%, rgba(255,30,39,0.13) 50%, rgba(255,30,39,0.05) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite; margin-bottom: 8px; }
+    .skeleton { height: 58px; border-radius: 6px 14px 6px 14px; background: linear-gradient(90deg, rgba(0,212,255,0.05) 25%, rgba(0,212,255,0.13) 50%, rgba(0,212,255,0.05) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite; margin-bottom: 8px; }
     @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 
     .toast {
       position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: 50%; transform: translate(-50%, -140%);
-      background: #140D10; border: 1px solid var(--crimson); color: #fff;
-      padding: 10px 18px; border-radius: 5px 14px 5px 14px; font-size: 13px; font-weight: 800;
+      background: #071926; border: 1px solid var(--accent); color: #fff;
+      padding: 10px 18px; border-radius: 6px 14px 6px 14px; font-size: 13px; font-weight: 800;
       z-index: 200; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); max-width: calc(100% - 28px);
       will-change: transform;
     }
@@ -2118,21 +2169,52 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <!-- Полупрозрачный водяной знак акулы на фоне -->
-  <svg class="shark-watermark" viewBox="0 0 320 180" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <path d="M18 112 C62 84, 118 68, 166 72 L192 22 C200 48, 210 66, 224 76 C256 80, 282 90, 306 102 C276 112, 246 116, 214 114 L236 144 C210 132, 192 122, 174 116 C126 118, 78 124, 38 148 L52 118 L18 112 Z" fill="#FF1E27"/>
+  <!-- Полупрозрачный океанический пейзаж и силуэт хищника на фоне -->
+  <svg class="ocean-watermark" viewBox="0 0 360 210" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M0 165 Q60 148 120 164 T240 162 T360 166 L360 210 L0 210 Z" fill="#00D4FF" fill-opacity="0.35"/>
+    <path d="M0 182 Q75 168 150 182 T300 180 T360 184 L360 210 L0 210 Z" fill="#38BDF8" fill-opacity="0.25"/>
+    <path d="M26 116 C74 82, 134 68, 186 74 L214 22 C222 50, 232 68, 248 78 C282 84, 310 94, 336 106 C302 118, 270 120, 236 116 L258 148 C230 134, 210 124, 190 118 C138 120, 88 128, 46 154 L62 122 L26 116 Z" fill="#00D4FF"/>
   </svg>
 
   <div class="toast" id="toast">Готово</div>
 
   <div class="app-shell">
-    <!-- TOP BAR -->
+    <!-- OCEAN PANORAMA TOP BAR -->
     <header class="topbar">
+      <svg class="ocean-panorama" viewBox="0 0 500 92" preserveAspectRatio="none" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#030B14"/>
+            <stop offset="55%" stop-color="#08243A"/>
+            <stop offset="100%" stop-color="#061D2F"/>
+          </linearGradient>
+          <linearGradient id="rayGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.22"/>
+            <stop offset="100%" stop-color="#00D4FF" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <rect width="500" height="92" fill="url(#skyGrad)"/>
+        <!-- Звёзды и лёгкое сияние горизонта -->
+        <circle cx="96" cy="11" r="1" fill="#B8ECFF" fill-opacity="0.7"/>
+        <circle cx="174" cy="8" r="1.2" fill="#00D4FF" fill-opacity="0.65"/>
+        <circle cx="298" cy="13" r="1" fill="#E0F7FF" fill-opacity="0.6"/>
+        <circle cx="386" cy="9" r="1.1" fill="#7CE8FF" fill-opacity="0.55"/>
+        <!-- Лучи света сквозь толщу воды -->
+        <polygon points="150,24 195,24 162,92 104,92" fill="url(#rayGrad)"/>
+        <polygon points="245,24 282,24 260,92 214,92" fill="url(#rayGrad)"/>
+        <polygon points="345,26 376,26 364,92 326,92" fill="url(#rayGrad)"/>
+        <!-- Горизонт и мягкие океанские волны -->
+        <path d="M0 28 Q62 21 125 27 T250 26 T375 28 T500 25 L500 92 L0 92 Z" fill="#052136" fill-opacity="0.78"/>
+        <path d="M0 34 Q70 28 140 34 T280 33 T420 35 T500 32" stroke="#00D4FF" stroke-opacity="0.34" stroke-width="1.2"/>
+        <!-- Силуэт океанического хищника (акула/косатка) в глубине -->
+        <path d="M276 67 C298 55, 326 50, 352 52 L366 36 C370 46, 375 52, 383 56 C398 58, 412 63, 424 68 C408 73, 392 74, 376 72 L386 82 C372 77, 362 73, 352 71 C326 72, 302 76, 282 85 L290 71 Z" fill="#020B13" fill-opacity="0.82" stroke="#00D4FF" stroke-opacity="0.28" stroke-width="0.9"/>
+      </svg>
+
       <div class="brand-row">
-        <div class="shark-emblem" aria-hidden="true">
+        <div class="apex-emblem" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
-            <path d="M4 25 C10 21, 14 12, 20 5 C19 13, 21 19, 28 24 C21 23, 13 24, 4 25 Z" stroke="#FF1E27" stroke-width="2.2" stroke-linejoin="round"/>
-            <path d="M9 21 L14 18" stroke="#FF1E27" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M4 24 C10 20, 14 11, 20 5 C19 13, 21 19, 28 23 C21 22, 13 23, 4 24 Z" fill="#00D4FF" fill-opacity="0.18" stroke="#00D4FF" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M5 27 Q16 24 27 27" stroke="#38BDF8" stroke-width="1.5" stroke-linecap="round"/>
           </svg>
         </div>
         <div>
@@ -2160,9 +2242,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       <!-- Автобус 165 -->
       <div class="card">
         <svg class="speed-lines" viewBox="0 0 160 64" fill="none" aria-hidden="true">
-          <line x1="28" y1="12" x2="156" y2="12" stroke="#FF1E27" stroke-width="2.5" stroke-dasharray="34 10"/>
-          <line x1="56" y1="26" x2="156" y2="26" stroke="#FF1E27" stroke-width="2" stroke-opacity="0.7" stroke-dasharray="22 8"/>
-          <line x1="88" y1="40" x2="156" y2="40" stroke="#FF1E27" stroke-width="1.5" stroke-opacity="0.45"/>
+          <line x1="28" y1="12" x2="156" y2="12" stroke="#00D4FF" stroke-width="2.5" stroke-dasharray="34 10"/>
+          <line x1="56" y1="26" x2="156" y2="26" stroke="#00D4FF" stroke-width="2" stroke-opacity="0.7" stroke-dasharray="22 8"/>
+          <line x1="88" y1="40" x2="156" y2="40" stroke="#00D4FF" stroke-width="1.5" stroke-opacity="0.45"/>
         </svg>
         <div class="card-head">
           <span class="card-label">
@@ -2204,7 +2286,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- Карта Алга (баланс + 3 кнопки) -->
+      <!-- Карта Алга (баланс + 1 широкая кнопка Обновить Алгу) -->
       <div class="card">
         <div class="alga-gills" aria-hidden="true"><span></span><span></span><span></span></div>
         <div class="card-head" style="padding-right:34px;margin-bottom:8px;">
@@ -2217,10 +2299,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div style="font-size:28px;font-weight:900;letter-spacing:-0.8px;color:#fff;font-variant-numeric:tabular-nums;" id="algaBalanceVal">— ₽</div>
           <div style="font-size:12px;color:var(--muted);font-weight:600;" id="algaBalanceMeta">ожидает синхр.</div>
         </div>
-        <div class="btn-row">
-          <button class="btn" onclick="copyAlgaNumber()">Скопировать</button>
-          <a class="btn primary" href="https://alga-card.ru/balance/#autosync" target="_blank" rel="noopener">Обновить Алгу</a>
-        </div>
+        <a class="btn primary" style="width:100%" href="https://alga-card.ru/balance/#autosync" target="_blank" rel="noopener">Обновить Алгу</a>
       </div>
 
       <!-- Расписание (Авто | Сегодня | Завтра | Неделя) -->
@@ -2256,7 +2335,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension-v1.2.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.2 (.zip)</a>
+        <a href="/extension-v1.3.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.3 (.zip)</a>
       </div>
     </section>
 
@@ -2295,8 +2374,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     <section class="view-panel" id="viewBus">
       <div class="card">
         <svg class="speed-lines" viewBox="0 0 160 64" fill="none" aria-hidden="true">
-          <line x1="28" y1="12" x2="156" y2="12" stroke="#FF1E27" stroke-width="2.5" stroke-dasharray="34 10"/>
-          <line x1="56" y1="26" x2="156" y2="26" stroke="#FF1E27" stroke-width="2" stroke-opacity="0.7" stroke-dasharray="22 8"/>
+          <line x1="28" y1="12" x2="156" y2="12" stroke="#00D4FF" stroke-width="2.5" stroke-dasharray="34 10"/>
+          <line x1="56" y1="26" x2="156" y2="26" stroke="#00D4FF" stroke-width="2" stroke-opacity="0.7" stroke-dasharray="22 8"/>
         </svg>
         <div class="card-head">
           <span class="card-label">АВТОБУС №165</span>
@@ -2329,10 +2408,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="bus-upcoming-row" id="busUpcomingTab"></div>
 
-        <div class="btn-row">
+        <div class="btn-row" style="margin-bottom:8px;">
           <button class="btn primary" id="btnSyncBusTab" onclick="requestBusSync()">Синхр. 2ГИС ⚡</button>
-          <a class="btn" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">Открыть в 2ГИС ↗</a>
+          <button class="btn" onclick="openBusEditor()">Редактировать рейсы</button>
         </div>
+        <a class="btn" style="width:100%" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">Открыть остановку в 2ГИС ↗</a>
       </div>
 
       <div class="card">
@@ -2378,13 +2458,36 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- BOTTOM SHEET: РУЧНОЙ РЕДАКТОР РЕЙСОВ №165 -->
+  <div class="sheet-backdrop" id="sheetBusEditor" onclick="closeSheetBg(event, 'sheetBusEditor')">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <span>✏️ РЕДАКТОР РЕЙСОВ №165</span>
+        <button class="sheet-close" onclick="closeSheet('sheetBusEditor')">✕</button>
+      </div>
+      <div class="sheet-body">
+        <label class="editor-label" for="busEditWeekdays">Будни (Пн–Пт) — через пробел или запятую</label>
+        <textarea class="editor-textarea" id="busEditWeekdays" placeholder="07:15 07:45 08:20 09:00 ..."></textarea>
+
+        <label class="editor-label" for="busEditWeekends">Выходные (Сб–Вс) — через пробел или запятую</label>
+        <textarea class="editor-textarea" id="busEditWeekends" placeholder="07:30 08:15 09:00 ... (если пусто — как в будни)"></textarea>
+
+        <div class="btn-row">
+          <button class="btn" onclick="closeSheet('sheetBusEditor')">Отмена</button>
+          <button class="btn primary" id="btnSaveBusManual" onclick="saveManualBusSchedule()">Сохранить график</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const ALGA_CARD_NUMBER = __ALGA_CARD_JSON__;
     const BUS_STATION_ID = "2393323281055814";
     const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v10";
+    const STORAGE_KEY = "ufa_widget_cache_v11";
 
     let appData = null;
     let dayMode = "auto";
@@ -2541,9 +2644,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
           ? "Bustime"
           : busObj.source === "ufatransport"
             ? "UfaTransport"
-            : (busObj.source === "client_sync" || busObj.source === "2gis_extension")
-              ? "Синхр."
-              : "Авто";
+            : busObj.source === "manual_edit"
+              ? "Свой график"
+              : (busObj.source === "client_sync" || busObj.source === "2gis_extension")
+                ? "Синхр."
+                : "Авто";
       return { times, isWeekend, dayTypeLabel, srcShort, busObj };
     }
 
@@ -2701,6 +2806,53 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
+    function openBusEditor() {
+      const busObj = (appData && appData.bus_165) || {};
+      const wd = Array.isArray(busObj.weekdays) ? busObj.weekdays : [];
+      const we = Array.isArray(busObj.weekends) ? busObj.weekends : [];
+      document.getElementById("busEditWeekdays").value = wd.join(" ");
+      document.getElementById("busEditWeekends").value = we.join(" ");
+      openSheet("sheetBusEditor");
+    }
+
+    async function saveManualBusSchedule() {
+      const wdRaw = document.getElementById("busEditWeekdays").value || "";
+      const weRaw = document.getElementById("busEditWeekends").value || "";
+      const wdMatches = wdRaw.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
+      const weMatches = weRaw.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
+      const wd = normalizeClientTimes(wdMatches, 0);
+      const we = weMatches.length >= 4 ? normalizeClientTimes(weMatches, 0) : wd;
+
+      if (wd.length < 4) {
+        showToast("Укажите минимум 4 рейса в формате ЧЧ:ММ");
+        return;
+      }
+
+      const btn = document.getElementById("btnSaveBusManual");
+      if (btn) { btn.disabled = true; btn.textContent = "Сохранение..."; }
+      try {
+        const res = await fetch("/api/bus/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ weekdays: wd, weekends: we, source: "manual_edit" })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+        if (!appData) appData = { eljur: { schedule: {}, grades: [] } };
+        appData.bus_165 = data.bus_165;
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appData)); } catch (e) {}
+        lastBusStructKey = "";
+        tickBusFast(getUfaNow());
+        closeSheet("sheetBusEditor");
+        showToast(`График сохранён (будни: ${wd.length}, вых: ${we.length})`);
+      } catch (err) {
+        showToast("Ошибка сохранения: " + (err.message || "сбой"));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Сохранить график"; }
+      }
+    }
+
     function requestBusSync() {
       if (busSyncPending) return;
       busSyncPending = true;
@@ -2712,7 +2864,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!busSyncPending) return;
         busSyncPending = false;
         setBusSyncButtonsState(false);
-        showToast("Установите/обновите расширение v1.2.0");
+        showToast("Установите/обновите расширение v1.3.0");
       }, 12000);
     }
 
@@ -3242,23 +3394,23 @@ def render_index_html() -> str:
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1A1014"/>
-      <stop offset="100%" stop-color="#090708"/>
+      <stop offset="0%" stop-color="#092133"/>
+      <stop offset="100%" stop-color="#040D14"/>
     </linearGradient>
-    <linearGradient id="crimson" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FF1E27"/>
-      <stop offset="100%" stop-color="#6B000D"/>
+    <linearGradient id="ocean" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#00D4FF"/>
+      <stop offset="100%" stop-color="#004E7C"/>
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="116" fill="url(#bg)"/>
-  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="url(#crimson)" stroke-width="14"/>
-  <path d="M128 192 C192 152, 232 96, 276 58 C268 118, 286 156, 360 192 Z" fill="#FF1E27" fill-opacity="0.22" stroke="#FF1E27" stroke-width="8" stroke-linejoin="round"/>
-  <text x="256" y="330" text-anchor="middle" fill="#F8F5F6" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="148" font-weight="900" letter-spacing="-4">165</text>
-  <text x="256" y="408" text-anchor="middle" fill="#FF1E27" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="40" font-weight="900" letter-spacing="4">CRIMSON APEX</text>
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="url(#ocean)" stroke-width="14"/>
+  <path d="M128 192 C192 152, 232 96, 276 58 C268 118, 286 156, 360 192 Z" fill="#00D4FF" fill-opacity="0.22" stroke="#00D4FF" stroke-width="8" stroke-linejoin="round"/>
+  <text x="256" y="330" text-anchor="middle" fill="#EEF9FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="148" font-weight="900" letter-spacing="-4">165</text>
+  <text x="256" y="408" text-anchor="middle" fill="#00D4FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="40" font-weight="900" letter-spacing="4">DEEP OCEAN</text>
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v10";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v11";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3282,7 +3434,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3419,7 +3571,7 @@ async def handle_api_bus_sync(request: web.Request) -> web.Response:
         )
 
     src_name = str(body.get("source") or "client_sync") if isinstance(body, dict) else "client_sync"
-    if src_name not in ("client_sync", "2gis_extension"):
+    if src_name not in ("client_sync", "2gis_extension", "manual_edit"):
         src_name = "client_sync"
 
     dt = now_ufa()
@@ -3461,7 +3613,7 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="extension-v1.2.zip"',
+            "Content-Disposition": 'attachment; filename="extension-v1.3.zip"',
             "Cache-Control": "no-store, no-cache",
         },
     )
@@ -3502,14 +3654,14 @@ async def handle_webhook_update(request: web.Request) -> web.Response:
 
 async def handle_manifest(request: web.Request) -> web.Response:
     manifest = {
-        "name": "Уфа 165 • Crimson Apex",
+        "name": "Уфа 165 • Deep Ocean",
         "short_name": "Уфа 165",
         "start_url": f"/{SECRET_SLUG}",
         "scope": "/",
         "display": "standalone",
         "orientation": "portrait",
-        "background_color": "#090708",
-        "theme_color": "#090708",
+        "background_color": "#040D14",
+        "theme_color": "#040D14",
         "icons": [
             {
                 "src": "/icon.svg",
@@ -3547,7 +3699,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v10 (HEADLESS BUS SYNC + EXTENSION v1.2.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v11 (DEEP OCEAN × APEX PREDATORS + EXTENSION v1.3.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -3569,6 +3721,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.3.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.2.zip", handle_extension_zip)
     app.router.add_get("/extension.zip", handle_extension_zip)
     app.router.add_get("/webhook/update", handle_webhook_update)
