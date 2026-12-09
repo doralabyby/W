@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Уфа 165 × Алга — Синхронизация",
-  "version": "1.1.0",
-  "description": "Автоматическая синхронизация баланса карты Алга и расписания автобуса №165 из 2ГИС с PWA-сервером.",
+  "version": "1.2.0",
+  "description": "Фоновая синхронизация расписания автобуса №165 (2ГИС/Bustime) и баланса карты Алга с PWA-сервером.",
   "permissions": [
     "storage",
     "tabs"
@@ -10,6 +10,11 @@
   "host_permissions": [
     "https://alga-card.ru/*",
     "https://2gis.ru/*",
+    "https://*.2gis.com/*",
+    "https://*.2gis.ru/*",
+    "https://bustime.ru/*",
+    "https://ru.busti.me/*",
+    "https://wikiroutes.info/*",
     "http://78.154.103.46:11903/*"
   ],
   "background": {
@@ -26,6 +31,15 @@
     }
   ],
   "content_scripts": [
+    {
+      "matches": [
+        "http://78.154.103.46:11903/*"
+      ],
+      "js": [
+        "content_ufa.js"
+      ],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://alga-card.ru/*"

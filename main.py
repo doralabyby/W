@@ -1347,7 +1347,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v9 — LOW-CPU + EXTENSION v1.1.0)
+# HTML / PWA ИНТЕРФЕЙС (v10 — HEADLESS BUS SYNC + EXTENSION v1.2.0)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -2200,7 +2200,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="btn-row">
           <button class="btn" onclick="openSheet('sheetBuses')">Все рейсы</button>
-          <a class="btn primary" href="__BUS_2GIS_URL__#autosync" target="_blank" rel="noopener">Синхр. 2ГИС</a>
+          <button class="btn primary" id="btnSyncBusHome" onclick="requestBusSync()">Синхр. 2ГИС</button>
         </div>
       </div>
 
@@ -2330,7 +2330,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="bus-upcoming-row" id="busUpcomingTab"></div>
 
         <div class="btn-row">
-          <a class="btn primary" href="__BUS_2GIS_URL__#autosync" target="_blank" rel="noopener">Синхр. 2ГИС ⚡</a>
+          <button class="btn primary" id="btnSyncBusTab" onclick="requestBusSync()">Синхр. 2ГИС ⚡</button>
           <a class="btn" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">Открыть в 2ГИС ↗</a>
         </div>
       </div>
@@ -2384,13 +2384,15 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v9";
+    const STORAGE_KEY = "ufa_widget_cache_v10";
 
     let appData = null;
     let dayMode = "auto";
     let selectedWeekIso = null;
     let toastTimer = null;
     let clientBusSyncAttempted = false;
+    let busSyncPending = false;
+    let busSyncTimeoutId = null;
 
     // Кэшированные ключи состояния для 60 FPS (без перерисовки innerHTML каждую секунду)
     let lastBusStructKey = "";
@@ -2685,6 +2687,59 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`
       );
     }
+
+    function setBusSyncButtonsState(syncing) {
+      const homeBtn = document.getElementById("btnSyncBusHome");
+      const tabBtn = document.getElementById("btnSyncBusTab");
+      if (homeBtn) {
+        homeBtn.textContent = syncing ? "Синхронизация..." : "Синхр. 2ГИС";
+        homeBtn.disabled = syncing;
+      }
+      if (tabBtn) {
+        tabBtn.textContent = syncing ? "Синхронизация..." : "Синхр. 2ГИС ⚡";
+        tabBtn.disabled = syncing;
+      }
+    }
+
+    function requestBusSync() {
+      if (busSyncPending) return;
+      busSyncPending = true;
+      setBusSyncButtonsState(true);
+      window.postMessage({ type: "UFA_SYNC_BUS_165" }, "*");
+
+      clearTimeout(busSyncTimeoutId);
+      busSyncTimeoutId = setTimeout(() => {
+        if (!busSyncPending) return;
+        busSyncPending = false;
+        setBusSyncButtonsState(false);
+        showToast("Установите/обновите расширение v1.2.0");
+      }, 12000);
+    }
+
+    window.addEventListener("message", (event) => {
+      if (event.source !== window || !event.data || event.data.type !== "UFA_SYNC_BUS_165_DONE") {
+        return;
+      }
+      clearTimeout(busSyncTimeoutId);
+      busSyncPending = false;
+      setBusSyncButtonsState(false);
+
+      if (event.data.ok) {
+        if (event.data.bus_165) {
+          if (!appData) appData = { eljur: { schedule: {}, grades: [] } };
+          appData.bus_165 = event.data.bus_165;
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appData)); } catch (e) {}
+          lastBusStructKey = "";
+          tickBusFast(getUfaNow());
+        } else {
+          fetchData(false);
+        }
+        const cnt = event.data.count || (event.data.bus_165 && event.data.bus_165.weekdays && event.data.bus_165.weekdays.length) || 0;
+        showToast(cnt ? `Рейсы №165 обновлены (${cnt})` : "Рейсы №165 синхронизированы");
+      } else {
+        showToast(event.data.error || "Ошибка синхронизации №165");
+      }
+    });
 
     async function tryClientBusSync() {
       if (clientBusSyncAttempted) return;
@@ -3203,7 +3258,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v9";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v10";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3492,7 +3547,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v9 (LOW-CPU + EXTENSION v1.1.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v10 (HEADLESS BUS SYNC + EXTENSION v1.2.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
