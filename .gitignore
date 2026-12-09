@@ -3,9 +3,12 @@
 .env.*
 config.json
 
-# Runtime cache
+# Runtime cache & persistent state
 cache.json
 cache.json.tmp
+alga_state.json
+alga_state.json.tmp
+.loader_state.json
 
 # Python artifacts
 __pycache__/
