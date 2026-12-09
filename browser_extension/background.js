@@ -1,5 +1,10 @@
 const SERVER_BASE = "http://78.154.103.46:11903";
-const BUS_STOP_OFFSET_MIN = 3; // смещение от конечной до ост. «Детская библиотека» (Первомайская, 26)
+const BUS_PLATFORM_ID = "2393220201841489";
+const BUS_PLATFORM_URL =
+  "https://2gis.ru/ufa/platform/2393220201841489/56.075855%2C54.817197?m=56.075807%2C54.817246%2F19.65%2Fp%2F0.21";
+const BUS_PLATFORM_CLEAN_URL = "https://2gis.ru/ufa/platform/2393220201841489";
+const BUS_SHORT_URL = "https://go.2gis.com/OVtvJ";
+const BUS_STOP_OFFSET_MIN = 3; // смещение для резервных порталов от конечной до остановки пользователя
 const HHMM_RE = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
 const WEEKDAY_KWS = ["будн", "пн-пт", "пн–пт", "рабоч", "weekday", "workday", "mon"];
 const WEEKEND_KWS = ["выходн", "сб-вс", "сб–вс", "суббот", "воскрес", "weekend", "sat", "sun"];
@@ -45,6 +50,7 @@ async function fetchTextWithTimeout(url, timeoutMs = 8500) {
   try {
     const res = await fetch(url, {
       method: "GET",
+      redirect: "follow",
       signal: ctrl.signal,
       headers: {
         Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
@@ -153,9 +159,7 @@ function collectSingleBranchTimes(root) {
 function isExcludedDirection(destText) {
   const low = String(destText || "").toLowerCase();
   if (!low) return false;
-  // Исключаем рейсы с конечной «Якутова» или «Колхозный рынок»
   if (EXCLUDE_DEST_KWS.some((k) => low.includes(k))) {
-    // Если явно указано «до Дорогино» / «→ Дорогино» без Якутова как конечной — не исключаем
     const endsWithTarget = /(?:до|→|->|-|—)\s*(?:д\.\s*)?(?:дорогино|шакша)/i.test(low);
     const endsWithExcluded = /(?:до|→|->|-|—)\s*(?:ул\.\s*)?(?:якутова|колхозный рынок)/i.test(low);
     if (endsWithExcluded || !endsWithTarget) return true;
@@ -170,20 +174,22 @@ function parse2GisHtml(html, offsetMin = 0) {
     const candidates = [];
     const seen = new WeakSet();
 
-    function search(node, depth) {
+    function search(node, depth, insidePlatform) {
       if (depth > 14 || !node || typeof node !== "object" || seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
-        for (const el of node) search(el, depth + 1);
+        for (const el of node) search(el, depth + 1, insidePlatform);
         return;
       }
+
+      const idStr = String(node.id || node.platform_id || node.station_id || "");
+      const isTargetPlatform = insidePlatform || idStr.includes(BUS_PLATFORM_ID);
 
       const nameVal = String(
         node.name || node.route_name || node.number || node.short_name || node.routeNumber || ""
       ).trim();
       if (/^(?:автобус\s*)?165$/i.test(nameVal)) {
-        // Если внутри карточки маршрута есть подветки (directions / variants / routes),
-        // оцениваем каждую ветку отдельно, чтобы НЕ склеивать 6 подмаршрутов в один список!
+        // Оцениваем каждую подветку отдельно — строго без склейки чужих остановок и подмаршрутов
         const subBranches = [];
         for (const key of ["directions", "variants", "branches", "schedules", "items"]) {
           if (Array.isArray(node[key]) && node[key].length > 0 && typeof node[key][0] === "object") {
@@ -216,17 +222,14 @@ function parse2GisHtml(html, offsetMin = 0) {
           const { wd, we, gen } = collectSingleBranchTimes(unit);
           const wdN = normalizeTimes(wd.length >= 4 ? wd : gen, offsetMin);
           const weN = normalizeTimes(we.length >= 4 ? we : (gen.length >= 4 ? gen : wd), offsetMin);
-          if (wdN.length < 4) continue;
-
-          // Отсекаем склеенные "мусорные" массивы с нереалистичным интервалом 5-10 мин (> 45 рейсов в день)
-          if (wdN.length > 48) continue;
+          if (wdN.length < 4 || wdN.length > 48) continue;
 
           let score = 10;
-          const unitBlob = (destStr + " " + JSON.stringify(unit).slice(0, 1200)).toLowerCase();
+          const unitBlob = (destStr + " " + JSON.stringify(unit).slice(0, 1400)).toLowerCase();
+          if (isTargetPlatform || unitBlob.includes(BUS_PLATFORM_ID)) score += 60;
           if (TARGET_DIR_KWS.some((k) => unitBlob.includes(k))) score += 45;
-          if (unitBlob.includes("первомайская, 26") || unitBlob.includes("детская библиотека")) score += 20;
+          if (unitBlob.includes("детская библиотека") || unitBlob.includes("первомайск")) score += 20;
           if (EXCLUDE_DEST_KWS.some((k) => unitBlob.includes(k))) score -= 35;
-          // Предпочитаем адекватную одиночную ветку (10–38 рейсов)
           if (wdN.length >= 8 && wdN.length <= 38) score += 15;
 
           candidates.push({
@@ -238,14 +241,14 @@ function parse2GisHtml(html, offsetMin = 0) {
       }
 
       for (const v of Object.values(node)) {
-        if (v && typeof v === "object") search(v, depth + 1);
+        if (v && typeof v === "object") search(v, depth + 1, isTargetPlatform);
       }
     }
 
-    search(state, 0);
+    search(state, 0, false);
     if (candidates.length) {
       candidates.sort((a, b) => b.score - a.score);
-      // Берём СТРОГО ОДНУ лучшую ветку до Дорогино, не склеивая остальные!
+      // Берём СТРОГО ОДНУ лучшую ветку с точной платформы пользователя (2393220201841489)
       return { weekdays: candidates[0].weekdays, weekends: candidates[0].weekends };
     }
   }
@@ -302,11 +305,11 @@ function parsePortalHtml(html, offsetMin = BUS_STOP_OFFSET_MIN) {
 }
 
 async function fetchBus165InBackground() {
-  // 1) Прямые запросы к 2ГИС: остановка «Детская библиотека» (Первомайская, 26) -> Дорогино/Шакша
+  // 1) Строго точная платформа остановки пользователя по ссылке https://go.2gis.com/OVtvJ (ID 2393220201841489)
   const gisTargets = [
-    { url: "https://2gis.ru/ufa/station/2393323281055814", offset: 0, label: "2gis" },
-    { url: "https://2gis.ru/ufa/search/%D0%94%D0%B5%D1%82%D1%81%D0%BA%D0%B0%D1%8F%20%D0%B1%D0%B8%D0%B1%D0%BB%D0%B8%D0%BE%D1%82%D0%B5%D0%BA%D0%B0%20%D0%9F%D0%B5%D1%80%D0%B2%D0%BE%D0%BC%D0%B0%D0%B9%D1%81%D0%BA%D0%B0%D1%8F%2026?m=56.0775%2C54.8195%2F17", offset: 0, label: "2gis" },
-    { url: "https://2gis.ru/ufa/route/2393143076755373", offset: BUS_STOP_OFFSET_MIN, label: "2gis" }
+    { url: BUS_PLATFORM_URL, offset: 0, label: "2gis" },
+    { url: BUS_PLATFORM_CLEAN_URL, offset: 0, label: "2gis" },
+    { url: BUS_SHORT_URL, offset: 0, label: "2gis" }
   ];
   for (const t of gisTargets) {
     const html = await fetchTextWithTimeout(t.url, 8000);
@@ -316,7 +319,7 @@ async function fetchBus165InBackground() {
     }
   }
 
-  // 2) Резервные открытые порталы (bustime.ru / wikiroutes.info) — строго одна ветка в сторону Дорогино
+  // 2) Резервные открытые порталы (bustime.ru / wikiroutes.info) — если 2ГИС недоступен (например, под VPN)
   const portalTargets = [
     { url: "https://bustime.ru/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN, label: "bustime" },
     { url: "https://ru.busti.me/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN, label: "bustime" },
@@ -342,7 +345,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const srv = await postJson("/api/bus/sync", {
           weekdays: res.weekdays,
           weekends: res.weekends,
-          source: "2gis_extension"
+          source: "2gis_extension",
+          station_id: BUS_PLATFORM_ID
         });
         sendResponse({
           ok: true,
@@ -368,7 +372,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     postJson("/api/bus/sync", {
       weekdays: msg.weekdays || [],
       weekends: msg.weekends || [],
-      source: "2gis_extension"
+      source: "2gis_extension",
+      station_id: BUS_PLATFORM_ID
     })
       .then((data) => sendResponse({ ok: true, data }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));

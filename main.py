@@ -65,13 +65,14 @@ ELJUR_LOGIN = os.getenv("ELJUR_LOGIN", "").strip()
 ELJUR_PASSWORD = os.getenv("ELJUR_PASSWORD", "").strip()
 ELJUR_STUDENT_ID = os.getenv("ELJUR_STUDENT_ID", "u.2489").strip()
 
-# Автобус №165 (ост. «Детская библиотека», ул. Первомайская -> «Дорогино», UTC+5)
-BUS_165_STATION_ID = "2393323281055814"
-BUS_165_STOP_LAT = 54.8195
-BUS_165_STOP_LON = 56.0775
+# Автобус №165 (точная платформа по ссылке https://go.2gis.com/OVtvJ -> «Дорогино», UTC+5)
+BUS_165_STATION_ID = "2393220201841489"
+BUS_165_STOP_LAT = 54.817197
+BUS_165_STOP_LON = 56.075855
+BUS_165_2GIS_SHORT_URL = "https://go.2gis.com/OVtvJ"
 BUS_165_2GIS_STOP_URL = (
-    f"https://2gis.ru/ufa/station/{BUS_165_STATION_ID}"
-    f"?m={BUS_165_STOP_LON}%2C{BUS_165_STOP_LAT}%2F17"
+    "https://2gis.ru/ufa/platform/2393220201841489/56.075855%2C54.817197"
+    "?m=56.075807%2C54.817246%2F19.65%2Fp%2F0.21"
 )
 BUS_165_2GIS_SEARCH_URL = (
     "https://2gis.ru/ufa/search/"
@@ -1052,7 +1053,8 @@ async def _fetch_bus_from_2gis(session: aiohttp.ClientSession) -> tuple[list[str
     }
     targets = [
         (BUS_165_2GIS_STOP_URL, 0),
-        (BUS_165_2GIS_SEARCH_URL, 0),
+        (f"https://2gis.ru/ufa/platform/{BUS_165_STATION_ID}", 0),
+        (BUS_165_2GIS_SHORT_URL, 0),
     ]
     for url, offset_min in targets:
         try:
@@ -1142,8 +1144,8 @@ def load_custom_bus_165() -> dict[str, Any] | None:
     """Читает пользовательское расписание из bus_165_custom.json (наивысший приоритет)."""
     data = load_json(BUS_CUSTOM_FILE, {})
     if isinstance(data, dict) and data.get("weekdays"):
-        data.setdefault("station_id", BUS_165_STATION_ID)
-        data.setdefault("station_url", BUS_165_2GIS_STOP_URL)
+        data["station_id"] = BUS_165_STATION_ID
+        data["station_url"] = BUS_165_2GIS_STOP_URL
         data.setdefault("stop_name", "Детская библиотека")
         data.setdefault("stop_address", "ул. Первомайская, Уфа")
         data["needs_client_sync"] = False
@@ -1348,7 +1350,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v11 — DEEP OCEAN × APEX PREDATORS 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v12 — DEEP OCEAN × NEW YEAR 2027 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1360,7 +1362,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Уфа 165 • Deep Ocean</title>
+  <title>Уфа 165 • Deep Ocean 2027</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
@@ -1420,28 +1422,106 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       z-index: 0;
     }
 
+    /* ЛЁГКИЙ СНЕГОПАД НА ФОНЕ (28 снежинок, чистый CSS + GPU transform, 60 FPS без blur) */
+    .snowfall {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 1;
+    }
+    .snowfall span {
+      position: absolute;
+      top: -12px;
+      left: var(--x, 50%);
+      width: var(--s, 4px);
+      height: var(--s, 4px);
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #FFFFFF 0%, #CFF6FF 70%, rgba(255, 255, 255, 0) 100%);
+      opacity: var(--o, 0.55);
+      animation: snowFall var(--d, 10s) linear var(--dl, 0s) infinite;
+      will-change: transform;
+    }
+    @keyframes snowFall {
+      0% { transform: translate3d(0, -10px, 0); }
+      50% { transform: translate3d(var(--sway, 14px), 52vh, 0); }
+      100% { transform: translate3d(calc(var(--sway, 14px) * -0.4), 104vh, 0); }
+    }
+
+    /* СНЕЖНЫЕ ШАПОЧКИ С СОСУЛЬКАМИ (SVG data-URI, 0 лагов) */
+    :root {
+      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 16' preserveAspectRatio='none'%3E%3Cpath d='M0 0 H240 V5 C224 9 212 3 196 7 C184 10 176 4 162 6 C146 9 134 3 118 7 C102 10 92 4 74 6 C56 9 42 3 24 7 C12 9 4 5 0 4 Z' fill='%23F4FBFF' fill-opacity='0.92'/%3E%3Cpath d='M22 6 L24 14 L26 6 Z M76 6 L78 13 L80 6 Z M142 6 L144 15 L146 6 Z M198 6 L200 13 L202 6 Z' fill='%23BFEFFF' fill-opacity='0.88'/%3E%3C/svg%3E");
+      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 12' preserveAspectRatio='none'%3E%3Cpath d='M0 2 C10 0 22 0 34 2 C48 4 62 0 78 2 C92 4 108 0 120 2 V6 C108 9 96 5 82 7 C68 9 54 5 40 7 C26 9 12 5 0 6 Z' fill='%23FFFFFF' fill-opacity='0.94'/%3E%3Cpath d='M18 6 L20 11 L22 6 Z M62 6 L64 10.5 L66 6 Z M100 6 L102 11 L104 6 Z' fill='%23C9F3FF' fill-opacity='0.9'/%3E%3C/svg%3E");
+    }
+
     .app-shell {
       position: relative;
-      z-index: 1;
+      z-index: 2;
       max-width: 520px;
       margin: 0 auto;
       padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(var(--nav-height) + 26px + env(safe-area-inset-bottom, 0px));
     }
 
-    /* OCEAN PANORAMA TOPBAR */
+    /* OCEAN PANORAMA × NEW YEAR 2027 TOPBAR */
     .topbar {
       position: relative;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       margin-bottom: 14px;
-      padding: 14px 14px;
+      padding: 20px 14px 13px;
       border-radius: 10px 22px 10px 22px;
       border: 1px solid var(--border);
       background: linear-gradient(180deg, #051624 0%, #072236 52%, #04131F 100%);
       overflow: hidden;
-      box-shadow: 0 10px 26px -16px rgba(0, 212, 255, 0.35);
+      box-shadow: 0 10px 26px -16px rgba(0, 212, 255, 0.38);
+    }
+
+    .ny-garland {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 22px;
+      pointer-events: none;
+      z-index: 3;
+    }
+    .ny-bulb {
+      animation: bulbTwinkle 2.4s ease-in-out infinite;
+    }
+    .ny-bulb.b2 { animation-delay: 0.6s; }
+    .ny-bulb.b3 { animation-delay: 1.2s; }
+    .ny-bulb.b4 { animation-delay: 1.8s; }
+    @keyframes bulbTwinkle {
+      0%, 100% { opacity: 0.52; }
+      50% { opacity: 1; }
+    }
+
+    .topbar-actions {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .ny-badge-2027 {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: 6px 12px 6px 12px;
+      background: linear-gradient(135deg, rgba(255, 30, 56, 0.28), rgba(0, 212, 255, 0.22));
+      border: 1px solid rgba(255, 215, 102, 0.62);
+      color: #FFF4CC;
+      font-size: 11.5px;
+      font-weight: 900;
+      letter-spacing: 0.7px;
+      font-variant-numeric: tabular-nums;
+      box-shadow: 0 0 10px -2px rgba(255, 209, 102, 0.45);
+      white-space: nowrap;
     }
 
     .ocean-panorama {
@@ -1567,10 +1647,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       position: absolute;
       top: 0;
       left: 0;
-      width: 84px;
-      height: 2px;
-      background: linear-gradient(90deg, var(--accent), transparent);
+      right: 0;
+      height: 11px;
+      background: var(--snow-cap-card) no-repeat center top / 100% 11px;
       pointer-events: none;
+      z-index: 4;
     }
 
     .speed-lines {
@@ -1641,7 +1722,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       color: #7CE8FF;
     }
 
-    /* BIOLUMINESCENT OCEAN WAVE PROGRESS BAR (5s normal / 2.5s <5m, без плавников) */
+    /* CANDY CANE NEW YEAR 2027 PROGRESS BAR (4s normal / 2s <5m, движение слева направо + глянцевый блик) */
     .turbo-bar-outer {
       position: relative;
       padding-top: 2px;
@@ -1649,77 +1730,69 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .turbo-track {
       position: relative;
-      height: 9px;
-      border-radius: 4px 9px 4px 9px;
+      height: 11px;
+      border-radius: 6px 10px 6px 10px;
       background: rgba(0, 212, 255, 0.08);
-      border: 1px solid rgba(0, 212, 255, 0.24);
+      border: 1px solid rgba(255, 255, 255, 0.26);
       overflow: hidden;
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
     }
 
     .turbo-fill {
       position: relative;
       height: 100%;
       width: 0%;
-      border-radius: 3px 8px 3px 8px;
-      background: linear-gradient(90deg, #004E7C 0%, #0088C6 52%, #00D4FF 100%);
+      border-radius: 5px 9px 5px 9px;
+      background-image: repeating-linear-gradient(
+        45deg,
+        #FF1E38 0px,
+        #FF1E38 10px,
+        #FFFFFF 10px,
+        #FFFFFF 20px
+      );
+      background-size: 56.57px 56.57px;
+      animation: candyCaneMove 4s linear infinite;
       transition: width 0.5s linear;
       overflow: hidden;
-      will-change: width;
+      will-change: width, background-position;
     }
 
-    .turbo-fill::before {
+    /* Объёмный глянцевый блик сверху леденца */
+    .turbo-fill::after {
       content: "";
       position: absolute;
       inset: 0;
-      background-image: repeating-linear-gradient(
-        -55deg,
-        rgba(255, 255, 255, 0.0) 0px,
-        rgba(255, 255, 255, 0.0) 7px,
-        rgba(170, 243, 255, 0.34) 7px,
-        rgba(170, 243, 255, 0.34) 13px
+      background: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.72) 0%,
+        rgba(255, 255, 255, 0.22) 38%,
+        rgba(255, 255, 255, 0.0) 52%,
+        rgba(0, 0, 0, 0.22) 100%
       );
-      background-size: 26px 26px;
-      animation: turboStripes 5s linear infinite;
+      pointer-events: none;
     }
 
-    .turbo-plasma {
-      position: absolute;
-      inset: 0;
-      background: linear-gradient(
-        90deg,
-        transparent 0%,
-        rgba(56, 189, 248, 0.22) 38%,
-        rgba(255, 255, 255, 0.78) 50%,
-        rgba(56, 189, 248, 0.22) 62%,
-        transparent 100%
-      );
-      transform: translateX(-110%);
-      animation: plasmaSweep 5s linear infinite;
-      will-change: transform;
-    }
+    .turbo-plasma { display: none; }
 
     .turbo-tip {
       position: absolute;
       top: 0;
       right: 0;
-      width: 8px;
+      width: 6px;
       height: 100%;
-      background: linear-gradient(90deg, rgba(0, 212, 255, 0.2) 0%, #ffffff 100%);
-      border-radius: 0 4px 4px 0;
-      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.85), 0 0 12px 2px rgba(0, 212, 255, 0.85);
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0.15) 0%, #ffffff 100%);
+      border-radius: 0 5px 5px 0;
+      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.9);
+      pointer-events: none;
     }
 
-    .turbo-fill.turbo-fast::before { animation-duration: 2.5s; }
-    .turbo-fill.turbo-fast .turbo-plasma { animation-duration: 2.5s; }
+    .turbo-fill.turbo-fast {
+      animation-duration: 2s;
+    }
 
-    @keyframes turboStripes {
+    @keyframes candyCaneMove {
       0% { background-position: 0 0; }
-      100% { background-position: 52px 0; }
-    }
-
-    @keyframes plasmaSweep {
-      0% { transform: translateX(-110%); }
-      100% { transform: translateX(120%); }
+      100% { background-position: 56.57px 0; }
     }
 
     /* BUS 165 */
@@ -1813,11 +1886,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .btn {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
-      padding: 10px 12px;
+      padding: 11px 12px 10px;
       border-radius: 6px 13px 6px 13px;
       border: 1px solid var(--border);
       background: var(--card-elevated);
@@ -1827,6 +1901,18 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-weight: 800;
       cursor: pointer;
       transition: transform 0.12s ease;
+      overflow: visible;
+    }
+    .btn::before {
+      content: "";
+      position: absolute;
+      top: -3px;
+      left: 6px;
+      right: 10px;
+      height: 9px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 9px;
+      pointer-events: none;
+      z-index: 2;
     }
     .btn:active { transform: scale(0.96); }
     .btn:disabled { opacity: 0.65; cursor: wait; }
@@ -1865,8 +1951,19 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       cursor: pointer;
     }
     .seg button.active {
+      position: relative;
       background: linear-gradient(135deg, #00B8E6, #00588A);
       color: #fff;
+    }
+    .seg button.active::before {
+      content: "";
+      position: absolute;
+      top: -3px;
+      left: 3px;
+      right: 5px;
+      height: 7px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 7px;
+      pointer-events: none;
     }
 
     .week-strip {
@@ -2127,9 +2224,20 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     .nav-item:active { transform: scale(0.95); }
     .nav-item.active {
+      position: relative;
       background: linear-gradient(135deg, rgba(0, 212, 255, 0.24), rgba(0, 78, 124, 0.52));
       color: #fff;
       box-shadow: inset 0 0 0 1px rgba(0, 212, 255, 0.42);
+    }
+    .nav-item.active::before {
+      content: "";
+      position: absolute;
+      top: -3px;
+      left: 8px;
+      right: 12px;
+      height: 8px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 8px;
+      pointer-events: none;
     }
     .nav-item.active svg { color: var(--accent); }
 
@@ -2169,19 +2277,73 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <!-- Полупрозрачный океанический пейзаж и силуэт хищника на фоне -->
+  <!-- Плавный новогодний снегопад (28 снежинок, чистый CSS) -->
+  <div class="snowfall" aria-hidden="true">
+    <span style="--x:3%;--s:3.5px;--o:0.55;--d:11.0s;--dl:-2.0s;--sway:12px"></span>
+    <span style="--x:7%;--s:2.5px;--o:0.4;--d:14.0s;--dl:-8.5s;--sway:-10px"></span>
+    <span style="--x:11%;--s:4.5px;--o:0.68;--d:9.5s;--dl:-4.2s;--sway:16px"></span>
+    <span style="--x:15%;--s:3.0px;--o:0.45;--d:13.0s;--dl:-1.5s;--sway:-14px"></span>
+    <span style="--x:19%;--s:5.0px;--o:0.72;--d:8.8s;--dl:-6.0s;--sway:18px"></span>
+    <span style="--x:23%;--s:2.8px;--o:0.38;--d:15.0s;--dl:-9.8s;--sway:-12px"></span>
+    <span style="--x:27%;--s:4.0px;--o:0.62;--d:10.4s;--dl:-3.1s;--sway:14px"></span>
+    <span style="--x:31%;--s:3.2px;--o:0.5;--d:12.2s;--dl:-7.4s;--sway:-15px"></span>
+    <span style="--x:35%;--s:4.8px;--o:0.7;--d:9.2s;--dl:-0.8s;--sway:16px"></span>
+    <span style="--x:39%;--s:2.6px;--o:0.35;--d:14.6s;--dl:-11.0s;--sway:-10px"></span>
+    <span style="--x:43%;--s:3.8px;--o:0.58;--d:10.8s;--dl:-5.2s;--sway:12px"></span>
+    <span style="--x:47%;--s:5.2px;--o:0.75;--d:8.4s;--dl:-2.6s;--sway:-18px"></span>
+    <span style="--x:51%;--s:3.0px;--o:0.44;--d:13.4s;--dl:-8.0s;--sway:14px"></span>
+    <span style="--x:55%;--s:4.2px;--o:0.64;--d:9.8s;--dl:-4.7s;--sway:-12px"></span>
+    <span style="--x:59%;--s:2.8px;--o:0.42;--d:14.2s;--dl:-10.2s;--sway:10px"></span>
+    <span style="--x:63%;--s:4.6px;--o:0.68;--d:9.4s;--dl:-1.9s;--sway:-16px"></span>
+    <span style="--x:67%;--s:3.4px;--o:0.52;--d:11.8s;--dl:-6.5s;--sway:14px"></span>
+    <span style="--x:71%;--s:5.0px;--o:0.74;--d:8.6s;--dl:-3.8s;--sway:-14px"></span>
+    <span style="--x:75%;--s:2.6px;--o:0.36;--d:15.2s;--dl:-12.1s;--sway:12px"></span>
+    <span style="--x:79%;--s:4.0px;--o:0.6;--d:10.6s;--dl:-5.9s;--sway:-15px"></span>
+    <span style="--x:83%;--s:3.2px;--o:0.48;--d:12.6s;--dl:-0.5s;--sway:16px"></span>
+    <span style="--x:87%;--s:4.8px;--o:0.7;--d:9.0s;--dl:-7.2s;--sway:-12px"></span>
+    <span style="--x:91%;--s:2.8px;--o:0.4;--d:13.8s;--dl:-4.1s;--sway:10px"></span>
+    <span style="--x:95%;--s:4.2px;--o:0.65;--d:10.2s;--dl:-9.0s;--sway:-14px"></span>
+    <span style="--x:13%;--s:3.6px;--o:0.5;--d:11.6s;--dl:-5.4s;--sway:15px"></span>
+    <span style="--x:37%;--s:3.8px;--o:0.54;--d:12.0s;--dl:-3.3s;--sway:-13px"></span>
+    <span style="--x:61%;--s:3.4px;--o:0.46;--d:12.8s;--dl:-8.7s;--sway:13px"></span>
+    <span style="--x:85%;--s:3.6px;--o:0.52;--d:11.2s;--dl:-2.1s;--sway:-15px"></span>
+  </div>
+
+  <!-- Полупрозрачный океанический пейзаж, хищник и новогодняя ёлка с подарком в углу -->
   <svg class="ocean-watermark" viewBox="0 0 360 210" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <path d="M0 165 Q60 148 120 164 T240 162 T360 166 L360 210 L0 210 Z" fill="#00D4FF" fill-opacity="0.35"/>
     <path d="M0 182 Q75 168 150 182 T300 180 T360 184 L360 210 L0 210 Z" fill="#38BDF8" fill-opacity="0.25"/>
     <path d="M26 116 C74 82, 134 68, 186 74 L214 22 C222 50, 232 68, 248 78 C282 84, 310 94, 336 106 C302 118, 270 120, 236 116 L258 148 C230 134, 210 124, 190 118 C138 120, 88 128, 46 154 L62 122 L26 116 Z" fill="#00D4FF"/>
+    <!-- Заснеженная ёлочка и подарок в правом нижнем углу -->
+    <polygon points="312,118 292,152 332,152" fill="#22C55E" fill-opacity="0.55"/>
+    <polygon points="312,134 286,172 338,172" fill="#16A34A" fill-opacity="0.55"/>
+    <polygon points="312,118 303,134 321,134" fill="#FFFFFF" fill-opacity="0.7"/>
+    <rect x="266" y="156" width="20" height="16" rx="2" fill="#FF1E38" fill-opacity="0.7"/>
+    <rect x="274" y="156" width="4" height="16" fill="#FFD166" fill-opacity="0.85"/>
+    <rect x="266" y="162" width="20" height="4" fill="#FFD166" fill-opacity="0.85"/>
   </svg>
 
   <div class="toast" id="toast">Готово</div>
 
   <div class="app-shell">
-    <!-- OCEAN PANORAMA TOP BAR -->
+    <!-- OCEAN PANORAMA × NEW YEAR 2027 TOP BAR -->
     <header class="topbar">
-      <svg class="ocean-panorama" viewBox="0 0 500 92" preserveAspectRatio="none" fill="none" aria-hidden="true">
+      <!-- Светящаяся новогодняя гирлянда по верхнему краю шапки -->
+      <svg class="ny-garland" viewBox="0 0 500 24" preserveAspectRatio="none" fill="none" aria-hidden="true">
+        <path d="M0 3 Q62 15 125 6 T250 8 T375 6 T500 3" stroke="#1E3A4C" stroke-width="1.5"/>
+        <circle class="ny-bulb" cx="28" cy="9" r="3.4" fill="#FF2E4C"/>
+        <circle class="ny-bulb b2" cx="74" cy="11" r="3.4" fill="#FFD166"/>
+        <circle class="ny-bulb b3" cx="122" cy="8" r="3.4" fill="#00D4FF"/>
+        <circle class="ny-bulb b4" cx="170" cy="10" r="3.4" fill="#22C55E"/>
+        <circle class="ny-bulb" cx="218" cy="11" r="3.4" fill="#FF2E4C"/>
+        <circle class="ny-bulb b2" cx="266" cy="9" r="3.4" fill="#FFF3C4"/>
+        <circle class="ny-bulb b3" cx="314" cy="10" r="3.4" fill="#00D4FF"/>
+        <circle class="ny-bulb b4" cx="362" cy="8" r="3.4" fill="#FFD166"/>
+        <circle class="ny-bulb" cx="410" cy="10" r="3.4" fill="#22C55E"/>
+        <circle class="ny-bulb b2" cx="458" cy="9" r="3.4" fill="#FF2E4C"/>
+      </svg>
+
+      <svg class="ocean-panorama" viewBox="0 0 500 96" preserveAspectRatio="none" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#030B14"/>
@@ -2193,21 +2355,40 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <stop offset="100%" stop-color="#00D4FF" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        <rect width="500" height="92" fill="url(#skyGrad)"/>
+        <rect width="500" height="96" fill="url(#skyGrad)"/>
         <!-- Звёзды и лёгкое сияние горизонта -->
-        <circle cx="96" cy="11" r="1" fill="#B8ECFF" fill-opacity="0.7"/>
-        <circle cx="174" cy="8" r="1.2" fill="#00D4FF" fill-opacity="0.65"/>
-        <circle cx="298" cy="13" r="1" fill="#E0F7FF" fill-opacity="0.6"/>
-        <circle cx="386" cy="9" r="1.1" fill="#7CE8FF" fill-opacity="0.55"/>
+        <circle cx="96" cy="14" r="1" fill="#B8ECFF" fill-opacity="0.7"/>
+        <circle cx="174" cy="12" r="1.2" fill="#00D4FF" fill-opacity="0.65"/>
+        <circle cx="298" cy="16" r="1" fill="#E0F7FF" fill-opacity="0.6"/>
+        <circle cx="386" cy="13" r="1.1" fill="#FFD166" fill-opacity="0.75"/>
         <!-- Лучи света сквозь толщу воды -->
-        <polygon points="150,24 195,24 162,92 104,92" fill="url(#rayGrad)"/>
-        <polygon points="245,24 282,24 260,92 214,92" fill="url(#rayGrad)"/>
-        <polygon points="345,26 376,26 364,92 326,92" fill="url(#rayGrad)"/>
+        <polygon points="150,28 195,28 162,96 104,96" fill="url(#rayGrad)"/>
+        <polygon points="245,28 282,28 260,96 214,96" fill="url(#rayGrad)"/>
+        <polygon points="345,30 376,30 364,96 326,96" fill="url(#rayGrad)"/>
         <!-- Горизонт и мягкие океанские волны -->
-        <path d="M0 28 Q62 21 125 27 T250 26 T375 28 T500 25 L500 92 L0 92 Z" fill="#052136" fill-opacity="0.78"/>
-        <path d="M0 34 Q70 28 140 34 T280 33 T420 35 T500 32" stroke="#00D4FF" stroke-opacity="0.34" stroke-width="1.2"/>
+        <path d="M0 32 Q62 25 125 31 T250 30 T375 32 T500 29 L500 96 L0 96 Z" fill="#052136" fill-opacity="0.78"/>
+        <path d="M0 38 Q70 32 140 38 T280 37 T420 39 T500 36" stroke="#00D4FF" stroke-opacity="0.34" stroke-width="1.2"/>
+        <!-- Заснеженные новогодние ёлочки и подарочные коробки на краях панорамы -->
+        <g opacity="0.58">
+          <polygon points="222,42 211,64 233,64" fill="#15803D"/>
+          <polygon points="222,52 208,76 236,76" fill="#166534"/>
+          <polygon points="222,42 216,53 228,53" fill="#F0FAFF"/>
+          <circle cx="222" cy="41" r="2" fill="#FFD166"/>
+          <rect x="236" y="65" width="12" height="11" rx="1.5" fill="#FF1E38"/>
+          <rect x="241" y="65" width="2.2" height="11" fill="#FFD166"/>
+          <rect x="236" y="69.5" width="12" height="2.2" fill="#FFD166"/>
+        </g>
+        <g opacity="0.62">
+          <polygon points="480,38 468,62 492,62" fill="#15803D"/>
+          <polygon points="480,50 465,76 495,76" fill="#166534"/>
+          <polygon points="480,38 474,49 486,49" fill="#F0FAFF"/>
+          <circle cx="480" cy="37" r="2" fill="#FFD166"/>
+          <rect x="454" y="66" width="12" height="10" rx="1.5" fill="#00B8E6"/>
+          <rect x="459" y="66" width="2.2" height="10" fill="#FFFFFF"/>
+          <rect x="454" y="70" width="12" height="2.2" fill="#FFFFFF"/>
+        </g>
         <!-- Силуэт океанического хищника (акула/косатка) в глубине -->
-        <path d="M276 67 C298 55, 326 50, 352 52 L366 36 C370 46, 375 52, 383 56 C398 58, 412 63, 424 68 C408 73, 392 74, 376 72 L386 82 C372 77, 362 73, 352 71 C326 72, 302 76, 282 85 L290 71 Z" fill="#020B13" fill-opacity="0.82" stroke="#00D4FF" stroke-opacity="0.28" stroke-width="0.9"/>
+        <path d="M276 70 C298 58, 326 53, 352 55 L366 39 C370 49, 375 55, 383 59 C398 61, 412 66, 424 71 C408 76, 392 77, 376 75 L386 85 C372 80, 362 76, 352 74 C326 75, 302 79, 282 88 L290 74 Z" fill="#020B13" fill-opacity="0.82" stroke="#00D4FF" stroke-opacity="0.28" stroke-width="0.9"/>
       </svg>
 
       <div class="brand-row">
@@ -2229,12 +2410,15 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
       </div>
-      <button class="icon-btn" id="btnRefresh" onclick="fetchData(true)" aria-label="Обновить данные">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
-          <polyline points="21 3 21 9 15 9"/>
-        </svg>
-      </button>
+      <div class="topbar-actions">
+        <span class="ny-badge-2027" aria-label="Новый год 2027">❄ 2027</span>
+        <button class="icon-btn" id="btnRefresh" onclick="fetchData(true)" aria-label="Обновить данные">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+      </div>
     </header>
 
     <!-- TAB 1: ГЛАВНАЯ -->
@@ -2335,7 +2519,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension-v1.3.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.3 (.zip)</a>
+        <a href="/extension-v1.4.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.4 (.zip)</a>
       </div>
     </section>
 
@@ -2483,11 +2667,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   <script>
     const ALGA_CARD_NUMBER = __ALGA_CARD_JSON__;
-    const BUS_STATION_ID = "2393323281055814";
+    const BUS_STATION_ID = "2393220201841489";
     const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v11";
+    const STORAGE_KEY = "ufa_widget_cache_v12";
 
     let appData = null;
     let dayMode = "auto";
@@ -2864,7 +3048,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!busSyncPending) return;
         busSyncPending = false;
         setBusSyncButtonsState(false);
-        showToast("Установите/обновите расширение v1.3.0");
+        showToast("Установите/обновите расширение v1.4.0");
       }, 12000);
     }
 
@@ -2900,7 +3084,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const endpoints = [
         { url: "https://bustime.ru/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN },
         { url: "https://ru.busti.me/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN },
-        { url: `https://2gis.ru/ufa/station/${BUS_STATION_ID}`, offset: 0 }
+        { url: `https://2gis.ru/ufa/platform/${BUS_STATION_ID}`, offset: 0 }
       ];
       for (const ep of endpoints) {
         try {
@@ -3406,11 +3590,11 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="url(#ocean)" stroke-width="14"/>
   <path d="M128 192 C192 152, 232 96, 276 58 C268 118, 286 156, 360 192 Z" fill="#00D4FF" fill-opacity="0.22" stroke="#00D4FF" stroke-width="8" stroke-linejoin="round"/>
   <text x="256" y="330" text-anchor="middle" fill="#EEF9FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="148" font-weight="900" letter-spacing="-4">165</text>
-  <text x="256" y="408" text-anchor="middle" fill="#00D4FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="40" font-weight="900" letter-spacing="4">DEEP OCEAN</text>
+  <text x="256" y="408" text-anchor="middle" fill="#00D4FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="40" font-weight="900" letter-spacing="4">OCEAN 2027</text>
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v11";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v12";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3434,7 +3618,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3613,7 +3797,7 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="extension-v1.3.zip"',
+            "Content-Disposition": 'attachment; filename="extension-v1.4.zip"',
             "Cache-Control": "no-store, no-cache",
         },
     )
@@ -3654,7 +3838,7 @@ async def handle_webhook_update(request: web.Request) -> web.Response:
 
 async def handle_manifest(request: web.Request) -> web.Response:
     manifest = {
-        "name": "Уфа 165 • Deep Ocean",
+        "name": "Уфа 165 • Deep Ocean 2027",
         "short_name": "Уфа 165",
         "start_url": f"/{SECRET_SLUG}",
         "scope": "/",
@@ -3699,7 +3883,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v11 (DEEP OCEAN × APEX PREDATORS + EXTENSION v1.3.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v12 (DEEP OCEAN × NEW YEAR 2027 + EXTENSION v1.4.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -3721,6 +3905,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.4.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.3.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.2.zip", handle_extension_zip)
     app.router.add_get("/extension.zip", handle_extension_zip)
