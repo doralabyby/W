@@ -19,6 +19,34 @@ from bs4 import BeautifulSoup
 # КОНФИГУРАЦИЯ СЕРВЕРА И СЕРВИСОВ (СЕКРЕТЫ СТРОГО ЧЕРЕЗ ENV)
 # ==============================================================================
 
+
+def _load_dotenv_files() -> None:
+    """Подгружает .env из текущей или родительской папки (/home/container/.env) без зависимостей."""
+    here = Path(__file__).resolve().parent
+    for env_path in (here / ".env", here.parent / ".env"):
+        if not env_path.is_file():
+            continue
+        try:
+            for raw in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k.startswith("export "):
+                    k = k[7:].strip()
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                if k:
+                    os.environ.setdefault(k, v)
+        except Exception:
+            pass
+
+
+_load_dotenv_files()
+BOOTSTRAP_MODE = os.getenv("BOOTSTRAP_MODE") == "1"
+
 SERVER_IP = os.getenv("SERVER_IP", "78.154.103.46")
 SERVER_PORT = int(os.getenv("SERVER_PORT") or os.getenv("PORT") or "11903")
 SERVER_HOST = "0.0.0.0"
@@ -62,8 +90,9 @@ UPDATE_WEBHOOK_KEY = os.getenv("UPDATE_WEBHOOK_KEY", "").strip()
 
 # Локальные файлы
 BASE_DIR = Path(__file__).resolve().parent
-CONFIG_FILE = BASE_DIR / "config.json"
-CACHE_FILE = BASE_DIR / "cache.json"
+DATA_DIR = BASE_DIR.parent if BOOTSTRAP_MODE else BASE_DIR
+CONFIG_FILE = DATA_DIR / "config.json"
+CACHE_FILE = DATA_DIR / "cache.json"
 
 ELJUR_TIMEOUT = aiohttp.ClientTimeout(total=15, connect=7)
 ALGA_TIMEOUT = aiohttp.ClientTimeout(total=5, connect=3)
@@ -211,7 +240,7 @@ async def _is_git_repository() -> bool:
         return False
 
 
-async def _graceful_restart(app: web.Application, delay: float = 0.6) -> None:
+async def _graceful_restart(app: web.Application, delay: float = 0.6, exit_code: int = 0) -> None:
     """Корректно завершает фоновые задачи/сессии и вызывает os._exit(0) для рестарта контейнера."""
     await asyncio.sleep(delay)
     logger.info("[AUTO-UPDATE] Обновление установлено, перезапуск...")
@@ -231,7 +260,7 @@ async def _graceful_restart(app: web.Application, delay: float = 0.6) -> None:
                 handler.flush()
             except Exception:
                 pass
-        os._exit(0)
+        os._exit(exit_code)
 
 
 async def check_and_apply_update(
@@ -318,6 +347,9 @@ async def check_and_apply_update(
 
 
 async def auto_updater(app: web.Application) -> None:
+    if BOOTSTRAP_MODE:
+        logger.info("[AUTO-UPDATE] Управление обновлениями передано загрузчику (GitHub API).")
+        return
     if not await _is_git_repository():
         logger.warning(
             "[AUTO-UPDATE] Директория %s не является git-репозиторием — автообновление отключено.",
@@ -2122,6 +2154,16 @@ async def handle_webhook_update(request: web.Request) -> web.Response:
     ).strip()
     if not provided_key or not secrets.compare_digest(provided_key, UPDATE_WEBHOOK_KEY):
         return web.json_response({"ok": False, "error": "Forbidden"}, status=403)
+
+    if BOOTSTRAP_MODE:
+        asyncio.create_task(_graceful_restart(request.app, delay=0.6, exit_code=42))
+        return web.json_response({
+            "ok": True,
+            "updated": True,
+            "mode": "bootstrap",
+            "restarting": True,
+            "message": "Запущено обновление через загрузчик GitHub API",
+        })
 
     try:
         result = await check_and_apply_update(request.app, trigger="webhook")
