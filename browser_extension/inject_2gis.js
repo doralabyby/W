@@ -3,14 +3,17 @@
   window.__UFA165_HOOK_INSTALLED__ = true;
 
   const MSG_SOURCE = "ufa165_2gis_hook";
+  const BUS_ROUTE_165_ID = "2393143076755373";
+  const BUS_DIR_165_YAKUTOVA_ID = "2393684141751580";
   const HHMM_RE = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
   const WEEKDAY_KWS = ["будн", "пн-пт", "пн–пт", "рабоч", "weekday", "workday", "mon"];
   const WEEKEND_KWS = ["выходн", "сб-вс", "сб–вс", "суббот", "воскрес", "weekend", "sat", "sun"];
-  const FORWARD_KWS = ["дорогин", "якутов", "иглин", "шакш"];
+  // На остановке go.2gis.com/OVtvJ маршрут 165 подписан «Якутова»
+  const FORWARD_KWS = ["якутов", "дорогин", "иглин", "шакш"];
 
   function normalizeTimes(rawList) {
     const set = new Set();
-    for (const item of rawList) {
+    for (const item of rawList || []) {
       const m = String(item || "").match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
       if (!m) continue;
       const tot = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
@@ -69,9 +72,19 @@
     return { wd: normalizeTimes(wd), we: normalizeTimes(we), gen: normalizeTimes(gen) };
   }
 
-  function findRoute165Schedule(obj) {
+  function isReverseToMarket(destText) {
+    const low = String(destText || "").toLowerCase();
+    if (!low) return false;
+    if (/(?:до|→|->|-|—)\s*колхозн/i.test(low)) return true;
+    if (low.includes("колхозн") && !FORWARD_KWS.some((k) => low.includes(k))) return true;
+    return false;
+  }
+
+  function findRoute165Schedule(obj, urlHint = "") {
     const candidates = [];
     const seen = new WeakSet();
+    const urlHasRoute165 =
+      urlHint.includes(BUS_ROUTE_165_ID) || urlHint.includes(BUS_DIR_165_YAKUTOVA_ID);
 
     function search(node, depth) {
       if (depth > 14 || !node || typeof node !== "object") return;
@@ -83,21 +96,32 @@
         return;
       }
 
+      const idStr = String(node.id || node.route_id || node.direction_id || "");
       const nameVal = String(
         node.name || node.route_name || node.number || node.short_name || node.routeNumber || ""
       ).trim();
-      if (/^(?:автобус\s*)?165$/i.test(nameVal)) {
-        const { wd, we, gen } = collectTimesFromNode(node);
-        const finalWd = wd.length >= 4 ? wd : gen;
-        const finalWe = we.length >= 4 ? we : (gen.length >= 4 ? gen : finalWd);
-        if (finalWd.length >= 4) {
-          let score = finalWd.length;
-          try {
-            const s = JSON.stringify(node).toLowerCase();
-            if (FORWARD_KWS.some((k) => s.includes(k))) score += 25;
-            if (s.includes("детская библиотека")) score += 15;
-          } catch (e) {}
-          candidates.push({ score, weekdays: finalWd, weekends: finalWe });
+
+      const is165 =
+        /^(?:автобус\s*)?165$/i.test(nameVal) ||
+        idStr === BUS_ROUTE_165_ID ||
+        idStr === BUS_DIR_165_YAKUTOVA_ID;
+
+      if (is165) {
+        const destStr = [node.direction, node.to_name, node.destination, node.title].filter(Boolean).join(" ");
+        if (!isReverseToMarket(destStr)) {
+          const { wd, we, gen } = collectTimesFromNode(node);
+          const finalWd = wd.length >= 4 ? wd : gen;
+          const finalWe = we.length >= 4 ? we : (gen.length >= 4 ? gen : finalWd);
+          if (finalWd.length >= 4 && finalWd.length <= 65) {
+            let score = finalWd.length;
+            try {
+              const s = JSON.stringify(node).toLowerCase();
+              if (s.includes("якутов") || s.includes(BUS_DIR_165_YAKUTOVA_ID)) score += 60;
+              if (FORWARD_KWS.some((k) => s.includes(k))) score += 25;
+              if (s.includes("детская библиотека")) score += 15;
+            } catch (e) {}
+            candidates.push({ score, weekdays: finalWd, weekends: finalWe });
+          }
         }
       }
 
@@ -107,9 +131,21 @@
     }
 
     search(obj, 0);
-    if (!candidates.length) return null;
-    candidates.sort((a, b) => b.score - a.score);
-    return { weekdays: candidates[0].weekdays, weekends: candidates[0].weekends };
+    if (candidates.length) {
+      candidates.sort((a, b) => b.score - a.score);
+      return { weekdays: candidates[0].weekdays, weekends: candidates[0].weekends };
+    }
+
+    // Если сам XHR-запрос был адресован строго на route_id/direction_id маршрута 165
+    if (urlHasRoute165) {
+      const { wd, we, gen } = collectTimesFromNode(obj);
+      const finalWd = wd.length >= 4 ? wd : gen;
+      const finalWe = we.length >= 4 ? we : (gen.length >= 4 ? gen : finalWd);
+      if (finalWd.length >= 4 && finalWd.length <= 65) {
+        return { weekdays: finalWd, weekends: finalWe };
+      }
+    }
+    return null;
   }
 
   function emitSchedule(res, via) {
@@ -125,16 +161,22 @@
     );
   }
 
-  function inspectTextPayload(text, via) {
-    if (!text || text.length > 4_000_000 || !text.includes("165")) return;
+  function inspectTextPayload(text, via, urlHint = "") {
+    if (!text || text.length > 4_000_000) return;
+    const relevant =
+      text.includes("165") ||
+      text.includes(BUS_ROUTE_165_ID) ||
+      text.includes(BUS_DIR_165_YAKUTOVA_ID) ||
+      urlHint.includes(BUS_ROUTE_165_ID) ||
+      urlHint.includes(BUS_DIR_165_YAKUTOVA_ID);
+    if (!relevant) return;
     try {
       const json = JSON.parse(text);
-      const found = findRoute165Schedule(json);
+      const found = findRoute165Schedule(json, urlHint);
       if (found) emitSchedule(found, via);
     } catch (e) {}
   }
 
-  // 1) Проверка window.__INITIAL_STATE__ и window.initialState
   function checkInitialStates() {
     for (const key of ["__INITIAL_STATE__", "initialState"]) {
       try {
@@ -151,7 +193,6 @@
     return false;
   }
 
-  // 2) Перехват fetch API 2ГИС
   const origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function (...args) {
@@ -161,7 +202,7 @@
         p.then((resp) => {
           try {
             const clone = resp.clone();
-            clone.text().then((txt) => inspectTextPayload(txt, "fetch")).catch(() => {});
+            clone.text().then((txt) => inspectTextPayload(txt, "fetch", url)).catch(() => {});
           } catch (e) {}
         }).catch(() => {});
       }
@@ -169,7 +210,6 @@
     };
   }
 
-  // 3) Перехват XMLHttpRequest API 2ГИС
   const OrigXHR = window.XMLHttpRequest;
   if (OrigXHR && OrigXHR.prototype) {
     const origOpen = OrigXHR.prototype.open;
@@ -183,7 +223,7 @@
         try {
           if (/2gis\.(ru|com)/i.test(this.__ufaUrl) || this.__ufaUrl.startsWith("/")) {
             if (typeof this.responseText === "string") {
-              inspectTextPayload(this.responseText, "xhr");
+              inspectTextPayload(this.responseText, "xhr", this.__ufaUrl);
             }
           }
         } catch (e) {}
@@ -192,7 +232,6 @@
     };
   }
 
-  // Периодически проверяем __INITIAL_STATE__ после загрузки страницы
   let checks = 0;
   const tid = setInterval(() => {
     checks += 1;

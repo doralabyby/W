@@ -76,25 +76,8 @@ BUS_165_2GIS_STOP_URL = (
     "https://2gis.ru/ufa/platform/2393220201841489/56.075855%2C54.817197"
     "?m=56.075807%2C54.817246%2F19.65%2Fp%2F0.21"
 )
-# Реальное расписание маршрута №165 на ост. «Детская библиотека» в сторону д. Дорогино (47 рейсов)
-DEFAULT_BUS_165_WEEKDAYS = [
-    "06:53", "07:10", "07:13", "07:28", "07:43", "07:58",
-    "08:18", "08:38", "08:58", "09:13", "09:28", "09:43", "09:58",
-    "10:13", "10:28", "10:43", "10:58", "11:13", "11:28", "11:43", "11:58",
-    "12:13", "12:28", "12:43", "12:58", "13:13", "13:28", "13:43",
-    "14:08", "14:33", "15:03", "15:28", "15:53",
-    "16:13", "16:33", "16:53", "17:13", "17:33", "17:53",
-    "18:13", "18:33", "18:53", "19:23", "19:48", "20:13", "20:43", "21:23",
-]
-DEFAULT_BUS_165_WEEKENDS = list(DEFAULT_BUS_165_WEEKDAYS)
-BUS_165_2GIS_SEARCH_URL = (
-    "https://2gis.ru/ufa/search/"
-    "%D0%94%D0%B5%D1%82%D1%81%D0%BA%D0%B0%D1%8F%20%D0%B1%D0%B8%D0%B1%D0%BB%D0%B8%D0%BE%D1%82%D0%B5%D0%BA%D0%B0"
-    "%20%D0%9F%D0%B5%D1%80%D0%B2%D0%BE%D0%BC%D0%B0%D0%B9%D1%81%D0%BA%D0%B0%D1%8F"
-    f"?m={BUS_165_STOP_LON}%2C{BUS_165_STOP_LAT}%2F17"
-)
 BUS_165_2GIS_ROUTE_URL = "https://2gis.ru/ufa/route/2393143076755373"
-BUS_STOP_OFFSET_MIN = 3  # смещение от конечной «Колхозный рынок» до ост. «Детская библиотека»
+BUS_STOP_OFFSET_MIN = 0  # без искусственных сдвигов: 2ГИС отдаёт точное время с остановки
 BUS_CACHE_TTL = 24 * 3600  # кэш расписания автобуса на 24 часа для снижения CPU
 BUS_MAX_RESPONSE_BYTES = 250 * 1024  # жёсткий лимит чтения HTML (250 КБ)
 TRANSPORT_PROXY = os.getenv("TRANSPORT_PROXY", "").strip() or None
@@ -1203,20 +1186,19 @@ async def fetch_bus_165_live() -> dict[str, Any]:
 
 
 def _default_empty_bus_state(error: str | None = None) -> dict[str, Any]:
-    dt = now_ufa()
     return {
-        "weekdays": list(DEFAULT_BUS_165_WEEKDAYS),
-        "weekends": list(DEFAULT_BUS_165_WEEKENDS),
-        "source": "default_real",
-        "source_label": _bus_source_label("default_real"),
+        "weekdays": [],
+        "weekends": [],
+        "source": "none",
+        "source_label": "Нажмите «Синхр. 2ГИС»",
         "updated_ts": 0,
-        "updated_at": dt.strftime("%H:%M"),
-        "updated_date": dt.strftime("%d.%m.%Y"),
+        "updated_at": "",
+        "updated_date": "",
         "stop_name": "Детская библиотека",
         "stop_address": "ул. Первомайская, Уфа",
         "station_id": BUS_165_STATION_ID,
         "station_url": BUS_165_2GIS_STOP_URL,
-        "needs_client_sync": False,
+        "needs_client_sync": True,
         "error": error,
     }
 
@@ -1372,7 +1354,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v13 — DEEP OCEAN × WINTER 2027 + CANDY CANE 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v14 — DEEP OCEAN × WINTER 2027 + CANDY CANE 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1444,37 +1426,50 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       z-index: 0;
     }
 
-    /* ВИДИМЫЙ ПАДАЮЩИЙ СНЕГ (30 снежинок 4px-10px поверх интерфейса, pointer-events: none, 60 FPS GPU) */
+    /* МНОГОСЛОЙНЫЙ ЧИСТЫЙ СНЕГОПАД (35 чисто-белых и ледяных элементов, z-index 40, без чёрных точек, 60 FPS GPU) */
     .snowfall {
       position: fixed;
       inset: 0;
       pointer-events: none;
       overflow: hidden;
-      z-index: 50;
+      z-index: 40;
+    }
+    .snowfall .sf-dust {
+      position: absolute;
+      top: -12px;
+      left: var(--x, 50%);
+      width: var(--s, 5px);
+      height: var(--s, 5px);
+      border-radius: 50%;
+      background: #E0F2FE;
+      box-shadow: 0 0 5px rgba(224, 242, 254, 0.85);
+      opacity: var(--o, 0.65);
+      animation: snowFall var(--d, 12s) linear var(--dl, 0s) infinite !important;
+      will-change: transform;
     }
     .snowfall .sf-dot {
       position: absolute;
       top: -14px;
       left: var(--x, 50%);
-      width: var(--s, 6px);
-      height: var(--s, 6px);
+      width: var(--s, 7px);
+      height: var(--s, 7px);
       border-radius: 50%;
-      background: #FFFFFF;
-      box-shadow: 0 0 7px rgba(186, 230, 253, 0.9);
-      opacity: var(--o, 0.8);
-      animation: snowFall var(--d, 10s) linear var(--dl, 0s) infinite;
+      background: radial-gradient(circle at 35% 35%, #FFFFFF 0%, #E0F2FE 70%, rgba(224, 242, 254, 0) 100%);
+      box-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
+      opacity: var(--o, 0.85);
+      animation: snowFall var(--d, 10s) linear var(--dl, 0s) infinite !important;
       will-change: transform;
     }
     .snowfall .sf-flake {
       position: absolute;
       top: -18px;
       left: var(--x, 50%);
-      font-size: var(--s, 10px);
+      font-size: var(--s, 12px);
       line-height: 1;
       color: #FFFFFF;
-      text-shadow: 0 0 6px rgba(186, 230, 253, 0.95);
-      opacity: var(--o, 0.85);
-      animation: snowFallSpin var(--d, 11s) linear var(--dl, 0s) infinite;
+      text-shadow: 0 0 7px rgba(186, 230, 253, 0.95);
+      opacity: var(--o, 0.88);
+      animation: snowFallSpin var(--d, 11s) linear var(--dl, 0s) infinite !important;
       will-change: transform;
       user-select: none;
     }
@@ -1489,41 +1484,50 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       100% { transform: translate3d(calc(var(--sway, 18px) * -0.45), 105vh, 0) rotate(360deg); }
     }
 
-    /* ПЫШНЫЕ БЕЛЫЕ СНЕЖНЫЕ СУГРОБЫ С СОСУЛЬКАМИ (SVG data-URI, 0 лагов) */
+    /* ОБЪЁМНЫЕ ВЕКТОРНЫЕ СУГРОБЫ (#FFFFFF -> #BAE6FD) С ПРОЗРАЧНЫМИ СОСУЛЬКАМИ + МОРОЗНЫЕ УЗОРЫ */
     :root {
-      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 20' preserveAspectRatio='none'%3E%3Cpath d='M0 0 H240 V7 C226 12 212 4 196 9 C182 13 170 5 154 8 C138 12 124 4 108 9 C92 13 78 5 60 8 C44 12 28 4 14 9 C6 11 2 8 0 6 Z' fill='%23FFFFFF' fill-opacity='0.96'/%3E%3Cpath d='M20 8 L22.5 18 L25 8 Z M66 8 L68 16.5 L70 8 Z M116 8 L118.5 19 L121 8 Z M168 7 L170 16 L172 7 Z M210 8 L212.5 17.5 L215 8 Z' fill='%23BAE6FD' fill-opacity='0.92'/%3E%3C/svg%3E");
-      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 15' preserveAspectRatio='none'%3E%3Cpath d='M0 3 C10 0 22 0 34 2.5 C48 5 62 0 78 2.5 C92 5 108 0 120 3 V8 C108 11 96 6 82 9 C68 11 54 6 40 9 C26 11 12 6 0 8 Z' fill='%23FFFFFF' fill-opacity='0.98'/%3E%3Cpath d='M16 8 L18.5 14 L21 8 Z M58 8 L60 13.5 L62 8 Z M98 8 L100.5 14 L103 8 Z' fill='%23BAE6FD' fill-opacity='0.94'/%3E%3C/svg%3E");
+      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 22' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='sg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='100%25' stop-color='%23BAE6FD'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 0 H240 V7 C225 13 210 3 194 9 C178 14 166 4 148 9 C130 14 116 3 98 9 C80 14 66 4 48 9 C30 13 14 4 0 8 Z' fill='url(%23sg)' fill-opacity='0.96'/%3E%3Cpath d='M22 9 L24.5 20 L27 9 Z M74 9 L76 18 L78 9 Z M126 9 L128.5 21 L131 9 Z M178 8 L180 17.5 L182 8 Z M214 9 L216.5 19 L219 9 Z' fill='%23BAE6FD' fill-opacity='0.72'/%3E%3C/svg%3E");
+      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='bsg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='100%25' stop-color='%23BAE6FD'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 3 C12 0 26 0 40 3 C54 6 68 0 84 3 C98 5 110 0 120 3 V8 C108 12 94 6 80 9 C66 12 52 6 38 9 C24 12 10 6 0 8 Z' fill='url(%23bsg)' fill-opacity='0.98'/%3E%3Cpath d='M16 8 L18.5 15 L21 8 Z M60 8 L62 14 L64 8 Z M100 8 L102.5 15 L105 8 Z' fill='%23BAE6FD' fill-opacity='0.78'/%3E%3C/svg%3E");
+      --frost-corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cpath d='M62 2 C46 6 34 16 26 30 M62 2 C54 16 48 28 48 44 M54 10 L44 8 M46 18 L36 16 M38 24 L36 34 M56 22 L62 28' stroke='%23BAE6FD' stroke-opacity='0.28' stroke-width='1.2' stroke-linecap='round'/%3E%3Ccircle cx='50' cy='14' r='1.4' fill='%23E0F2FE' fill-opacity='0.45'/%3E%3Ccircle cx='38' cy='22' r='1.2' fill='%23E0F2FE' fill-opacity='0.35'/%3E%3C/svg%3E");
     }
 
-    /* ВРАЩАЮЩИЙСЯ КРУГЛЫЙ ЛЕДЕНЕЦ-СПИРАЛЬ (ИНДИКАТОР ЗАГРУЗКИ / СИНХРОНИЗАЦИИ) */
-    .candy-spinner {
+    /* КРУГЛЫЙ ВРАЩАЮЩИЙСЯ МЯТНО-КЛУБНИЧНЫЙ ЛЕДЕНЕЦ (.candy-loader) */
+    .candy-loader {
+      position: relative;
       display: inline-block;
-      width: 16px;
-      height: 16px;
+      width: 22px;
+      height: 22px;
       border-radius: 50%;
       background:
-        radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 48%),
-        conic-gradient(
+        radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.15) 36%, rgba(255, 255, 255, 0) 58%),
+        repeating-conic-gradient(
           from 0deg,
-          #FF1736 0deg 45deg,
-          #FFFFFF 45deg 90deg,
-          #FF1736 90deg 135deg,
-          #FFFFFF 135deg 180deg,
-          #FF1736 180deg 225deg,
-          #FFFFFF 225deg 270deg,
-          #FF1736 270deg 315deg,
-          #FFFFFF 315deg 360deg
+          #FF1736 0deg 30deg,
+          #FFFFFF 30deg 60deg
         );
-      border: 1.5px solid rgba(255, 255, 255, 0.9);
-      box-shadow: 0 0 8px rgba(255, 23, 54, 0.65);
-      animation: candySpin 1.0s linear infinite;
+      border: 1.5px solid rgba(255, 255, 255, 0.92);
+      box-shadow: inset 0 2px 4px rgba(255, 255, 255, 0.8), 0 0 10px rgba(255, 23, 54, 0.6);
+      animation: candySpin 1.2s linear infinite !important;
       flex-shrink: 0;
       vertical-align: middle;
       will-change: transform;
     }
+    .candy-loader.sm { width: 16px; height: 16px; }
+    .candy-loader.lg { width: 42px; height: 42px; border-width: 2px; box-shadow: inset 0 3px 6px rgba(255, 255, 255, 0.85), 0 0 16px rgba(255, 23, 54, 0.65); }
     @keyframes candySpin {
       0% { transform: rotate(0deg); }
       100% { transform: rotate(360deg); }
+    }
+    .init-loader-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 24px 12px;
+      color: var(--text-soft);
+      font-size: 13px;
+      font-weight: 700;
     }
 
     .app-shell {
@@ -1580,21 +1584,34 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     .ny-badge-2027 {
+      position: relative;
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 5px 11px;
+      padding: 5px 11px 4px 10px;
       border-radius: 8px 14px 8px 14px;
-      background: linear-gradient(135deg, rgba(56, 189, 248, 0.34), rgba(14, 116, 144, 0.48));
-      border: 1.5px solid rgba(186, 230, 253, 0.85);
+      background: linear-gradient(135deg, rgba(14, 116, 144, 0.72), rgba(7, 30, 48, 0.9));
+      border: 1.5px solid rgba(186, 230, 253, 0.88);
       color: #F0F9FF;
-      font-size: 13.5px;
+      font-size: 14px;
       font-weight: 900;
       letter-spacing: 0.9px;
       font-variant-numeric: tabular-nums;
       text-shadow: 0 0 8px rgba(186, 230, 253, 0.95);
       box-shadow: 0 0 14px rgba(56, 189, 248, 0.55), inset 0 1px 4px rgba(255, 255, 255, 0.45);
       white-space: nowrap;
+    }
+    .santa-hat-2 {
+      position: relative;
+      display: inline-block;
+    }
+    .santa-hat-svg {
+      position: absolute;
+      top: -10px;
+      left: -4px;
+      width: 15px;
+      height: 12px;
+      pointer-events: none;
     }
 
     .ocean-panorama {
@@ -1630,7 +1647,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-size: 18px;
       font-weight: 900;
       letter-spacing: -0.4px;
-      color: #fff;
+      color: #FFFFFF;
+      text-shadow: 0 1px 4px rgba(2, 8, 19, 0.95);
       font-variant-numeric: tabular-nums;
       text-transform: uppercase;
     }
@@ -1700,20 +1718,20 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       flex-shrink: 0;
     }
     .icon-btn:active { transform: scale(0.92); }
-    .icon-btn .candy-spinner { display: none; width: 20px; height: 20px; }
+    .icon-btn .candy-loader { display: none; }
     .icon-btn.loading svg { display: none; }
-    .icon-btn.loading .candy-spinner { display: inline-block; }
+    .icon-btn.loading .candy-loader { display: inline-block; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* CARDS — 60 FPS, морозный иней и ледяное свечение по краям */
+    /* CARDS — 60 FPS, эффект заиндевевшего стекла, объёмные сугробы и морозные узоры в углах */
     .card {
       position: relative;
-      background: linear-gradient(160deg, #0D2232 0%, var(--card) 58%, #07141E 100%);
-      border: 1px solid rgba(186, 230, 253, 0.35);
+      background: linear-gradient(160deg, #0C2131 0%, var(--card) 58%, #06131D 100%);
+      border: 1px solid rgba(186, 230, 253, 0.3);
       border-radius: 8px 22px 8px 22px;
       padding: 18px 16px 16px;
       margin-bottom: 14px;
-      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 0 16px rgba(56, 189, 248, 0.14);
+      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 0 20px rgba(56, 189, 248, 0.12);
       overflow: hidden;
     }
 
@@ -1723,10 +1741,22 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       top: 0;
       left: 0;
       right: 0;
-      height: 14px;
-      background: var(--snow-cap-card) no-repeat center top / 100% 14px;
+      height: 15px;
+      background: var(--snow-cap-card) no-repeat center top / 100% 15px;
       pointer-events: none;
       z-index: 4;
+    }
+
+    .card::after {
+      content: "";
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 58px;
+      height: 58px;
+      background: var(--frost-corner) no-repeat right top / 58px 58px;
+      pointer-events: none;
+      z-index: 1;
     }
 
     .speed-lines {
@@ -1797,7 +1827,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       color: #7CE8FF;
     }
 
-    /* НАСТОЯЩИЙ НОВОГОДНИЙ ЛЕДЕНЕЦ (CANDY CANE): 10px, яркий красно-белый, движение вправо 1.8s */
+    /* НАСТОЯЩАЯ КАРАМЕЛЬНАЯ ТРОСТЬ (CANDY CANE): 12px, #FF1736/#FFFFFF, движение вправо 1.3s / 0.7s */
     .turbo-bar-outer {
       position: relative;
       padding-top: 2px;
@@ -1805,10 +1835,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .turbo-track {
       position: relative;
-      height: 10px;
+      height: 12px;
       border-radius: 999px;
-      background: rgba(186, 230, 253, 0.12);
-      border: 1px solid rgba(255, 255, 255, 0.34);
+      background: rgba(5, 18, 30, 0.92);
+      border: 1px solid rgba(186, 230, 253, 0.35);
       overflow: hidden;
     }
 
@@ -1817,16 +1847,20 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       height: 100%;
       width: 0%;
       border-radius: 999px;
-      background: repeating-linear-gradient(
-        45deg,
+      background-color: #FFFFFF !important;
+      background-image: repeating-linear-gradient(
+        -45deg,
         #FF1736 0px,
-        #FF1736 10px,
-        #FFFFFF 10px,
-        #FFFFFF 20px
-      );
-      background-size: 28px 28px;
-      box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.75), 0 0 10px rgba(255, 23, 54, 0.45);
-      animation: candyCaneMove 1.8s linear infinite;
+        #FF1736 9px,
+        #FFFFFF 9px,
+        #FFFFFF 18px
+      ) !important;
+      background-size: 25.45px 25.45px !important;
+      box-shadow:
+        inset 0 3px 4px rgba(255, 255, 255, 0.75),
+        inset 0 -2px 4px rgba(120, 0, 20, 0.45),
+        0 0 12px rgba(255, 23, 54, 0.5);
+      animation: candyRollRight 1.3s linear infinite !important;
       transition: width 0.5s linear;
       overflow: hidden;
       will-change: width, background-position;
@@ -1836,23 +1870,23 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .turbo-tip {
       position: absolute;
-      top: 0;
-      right: 0;
-      width: 5px;
-      height: 100%;
-      background: linear-gradient(90deg, rgba(255, 255, 255, 0.2) 0%, #FFFFFF 100%);
-      border-radius: 0 999px 999px 0;
-      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.95);
+      top: 1px;
+      right: 1px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #FFFFFF 0%, #FFF3B0 55%, rgba(255, 255, 255, 0) 100%);
+      box-shadow: 0 0 8px 2px rgba(255, 255, 255, 0.95), 0 0 12px rgba(255, 209, 102, 0.85);
       pointer-events: none;
     }
 
     .turbo-fill.turbo-fast {
-      animation-duration: 1.0s;
+      animation-duration: 0.7s !important;
     }
 
-    @keyframes candyCaneMove {
+    @keyframes candyRollRight {
       0% { background-position: 0 0; }
-      100% { background-position: 28px 0; }
+      100% { background-position: 25.45px 0; }
     }
 
     /* BUS 165 */
@@ -2337,38 +2371,43 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <!-- Видимый падающий снег (30 снежинок 4px–10px, z-index 50, pointer-events: none) -->
+  <!-- Многослойный чистый снегопад (35 белых/ледяных элементов, z-index 40, без чёрных точек) -->
   <div class="snowfall" aria-hidden="true">
-    <span class="sf-flake" style="--x:4%;--s:10px;--o:0.88;--d:9.5s;--dl:-1.5s;--sway:18px">❄</span>
-    <span class="sf-dot" style="--x:8%;--s:5px;--o:0.8;--d:11.2s;--dl:-6.2s;--sway:-14px"></span>
-    <span class="sf-dot" style="--x:12%;--s:7px;--o:0.85;--d:8.6s;--dl:-3.1s;--sway:16px"></span>
-    <span class="sf-flake" style="--x:16%;--s:9px;--o:0.78;--d:12.4s;--dl:-8.0s;--sway:-18px">❄</span>
-    <span class="sf-dot" style="--x:20%;--s:4px;--o:0.72;--d:13.5s;--dl:-2.4s;--sway:12px"></span>
-    <span class="sf-flake" style="--x:24%;--s:10px;--o:0.9;--d:9.0s;--dl:-5.0s;--sway:-16px">❄</span>
-    <span class="sf-dot" style="--x:28%;--s:6px;--o:0.82;--d:10.4s;--dl:-0.9s;--sway:15px"></span>
-    <span class="sf-dot" style="--x:32%;--s:8px;--o:0.86;--d:8.2s;--dl:-7.3s;--sway:-15px"></span>
-    <span class="sf-flake" style="--x:36%;--s:9px;--o:0.8;--d:11.8s;--dl:-4.1s;--sway:17px">❄</span>
-    <span class="sf-dot" style="--x:40%;--s:5px;--o:0.75;--d:12.8s;--dl:-9.5s;--sway:-12px"></span>
-    <span class="sf-flake" style="--x:44%;--s:10px;--o:0.92;--d:8.8s;--dl:-2.0s;--sway:20px">❄</span>
-    <span class="sf-dot" style="--x:48%;--s:6px;--o:0.84;--d:10.2s;--dl:-6.6s;--sway:-16px"></span>
-    <span class="sf-dot" style="--x:52%;--s:4px;--o:0.7;--d:14.0s;--dl:-3.8s;--sway:14px"></span>
-    <span class="sf-flake" style="--x:56%;--s:9px;--o:0.82;--d:11.4s;--dl:-7.8s;--sway:-18px">❄</span>
-    <span class="sf-dot" style="--x:60%;--s:7px;--o:0.88;--d:9.2s;--dl:-1.2s;--sway:16px"></span>
-    <span class="sf-flake" style="--x:64%;--s:10px;--o:0.9;--d:8.5s;--dl:-5.5s;--sway:-19px">❄</span>
-    <span class="sf-dot" style="--x:68%;--s:5px;--o:0.78;--d:12.0s;--dl:-8.9s;--sway:13px"></span>
-    <span class="sf-dot" style="--x:72%;--s:8px;--o:0.86;--d:8.9s;--dl:-2.9s;--sway:-15px"></span>
-    <span class="sf-flake" style="--x:76%;--s:9px;--o:0.84;--d:11.0s;--dl:-6.0s;--sway:18px">❄</span>
-    <span class="sf-dot" style="--x:80%;--s:4px;--o:0.74;--d:13.2s;--dl:-0.6s;--sway:-12px"></span>
-    <span class="sf-flake" style="--x:84%;--s:10px;--o:0.92;--d:9.3s;--dl:-4.6s;--sway:17px">❄</span>
-    <span class="sf-dot" style="--x:88%;--s:6px;--o:0.8;--d:10.8s;--dl:-7.4s;--sway:-14px"></span>
-    <span class="sf-dot" style="--x:92%;--s:7px;--o:0.86;--d:9.6s;--dl:-3.5s;--sway:15px"></span>
-    <span class="sf-flake" style="--x:96%;--s:9px;--o:0.82;--d:11.6s;--dl:-8.3s;--sway:-17px">❄</span>
-    <span class="sf-dot" style="--x:10%;--s:6px;--o:0.76;--d:10.6s;--dl:-5.1s;--sway:14px"></span>
-    <span class="sf-flake" style="--x:30%;--s:8px;--o:0.78;--d:12.2s;--dl:-2.2s;--sway:-16px">❄</span>
-    <span class="sf-dot" style="--x:50%;--s:7px;--o:0.84;--d:9.4s;--dl:-7.0s;--sway:16px"></span>
-    <span class="sf-flake" style="--x:70%;--s:8px;--o:0.8;--d:11.9s;--dl:-4.4s;--sway:-15px">❄</span>
-    <span class="sf-dot" style="--x:86%;--s:5px;--o:0.76;--d:12.6s;--dl:-1.8s;--sway:13px"></span>
-    <span class="sf-flake" style="--x:94%;--s:10px;--o:0.88;--d:9.1s;--dl:-6.3s;--sway:-18px">❄</span>
+    <span class="sf-flake" style="--x:3%;--s:13px;--o:0.9;--d:9.4s;--dl:-1.2s;--sway:18px">❄</span>
+    <span class="sf-dust" style="--x:6%;--s:5px;--o:0.65;--d:13.5s;--dl:-5.8s;--sway:-10px"></span>
+    <span class="sf-dot" style="--x:9%;--s:8px;--o:0.86;--d:8.8s;--dl:-3.1s;--sway:15px"></span>
+    <span class="sf-flake" style="--x:12%;--s:11px;--o:0.84;--d:11.6s;--dl:-7.4s;--sway:-17px">❄</span>
+    <span class="sf-dust" style="--x:15%;--s:5px;--o:0.62;--d:14.2s;--dl:-2.0s;--sway:12px"></span>
+    <span class="sf-dot" style="--x:18%;--s:9px;--o:0.88;--d:9.0s;--dl:-6.3s;--sway:-15px"></span>
+    <span class="sf-flake" style="--x:21%;--s:14px;--o:0.92;--d:8.5s;--dl:-0.8s;--sway:19px">❄</span>
+    <span class="sf-dust" style="--x:24%;--s:6px;--o:0.68;--d:12.8s;--dl:-9.1s;--sway:-11px"></span>
+    <span class="sf-dot" style="--x:27%;--s:7px;--o:0.82;--d:10.4s;--dl:-4.0s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:30%;--s:10px;--o:0.8;--d:12.0s;--dl:-7.8s;--sway:-16px">❄</span>
+    <span class="sf-dust" style="--x:33%;--s:5px;--o:0.6;--d:14.6s;--dl:-2.6s;--sway:10px"></span>
+    <span class="sf-dot" style="--x:36%;--s:8px;--o:0.85;--d:9.2s;--dl:-5.5s;--sway:-14px"></span>
+    <span class="sf-flake" style="--x:39%;--s:12px;--o:0.88;--d:10.2s;--dl:-1.5s;--sway:17px">❄</span>
+    <span class="sf-dust" style="--x:42%;--s:6px;--o:0.66;--d:13.2s;--dl:-8.4s;--sway:-12px"></span>
+    <span class="sf-dot" style="--x:45%;--s:9px;--o:0.9;--d:8.6s;--dl:-3.7s;--sway:16px"></span>
+    <span class="sf-flake" style="--x:48%;--s:11px;--o:0.82;--d:11.4s;--dl:-6.9s;--sway:-18px">❄</span>
+    <span class="sf-dust" style="--x:51%;--s:5px;--o:0.64;--d:13.8s;--dl:-0.9s;--sway:11px"></span>
+    <span class="sf-dot" style="--x:54%;--s:7px;--o:0.84;--d:9.8s;--dl:-5.0s;--sway:-14px"></span>
+    <span class="sf-flake" style="--x:57%;--s:14px;--o:0.92;--d:8.4s;--dl:-2.4s;--sway:20px">❄</span>
+    <span class="sf-dust" style="--x:60%;--s:6px;--o:0.65;--d:13.0s;--dl:-9.6s;--sway:-12px"></span>
+    <span class="sf-dot" style="--x:63%;--s:8px;--o:0.86;--d:9.5s;--dl:-4.3s;--sway:15px"></span>
+    <span class="sf-flake" style="--x:66%;--s:10px;--o:0.8;--d:11.8s;--dl:-7.1s;--sway:-16px">❄</span>
+    <span class="sf-dust" style="--x:69%;--s:5px;--o:0.62;--d:14.4s;--dl:-1.7s;--sway:12px"></span>
+    <span class="sf-dot" style="--x:72%;--s:9px;--o:0.88;--d:8.9s;--dl:-6.0s;--sway:-15px"></span>
+    <span class="sf-flake" style="--x:75%;--s:13px;--o:0.9;--d:9.3s;--dl:-3.2s;--sway:18px">❄</span>
+    <span class="sf-dust" style="--x:78%;--s:6px;--o:0.68;--d:12.6s;--dl:-8.8s;--sway:-10px"></span>
+    <span class="sf-dot" style="--x:81%;--s:7px;--o:0.82;--d:10.6s;--dl:-0.5s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:84%;--s:12px;--o:0.86;--d:10.0s;--dl:-5.2s;--sway:-17px">❄</span>
+    <span class="sf-dust" style="--x:87%;--s:5px;--o:0.64;--d:14.0s;--dl:-2.9s;--sway:11px"></span>
+    <span class="sf-dot" style="--x:90%;--s:8px;--o:0.86;--d:9.1s;--dl:-7.5s;--sway:-15px"></span>
+    <span class="sf-flake" style="--x:93%;--s:11px;--o:0.84;--d:11.2s;--dl:-4.6s;--sway:16px">❄</span>
+    <span class="sf-dust" style="--x:96%;--s:6px;--o:0.66;--d:13.4s;--dl:-9.0s;--sway:-12px"></span>
+    <span class="sf-dot" style="--x:14%;--s:7px;--o:0.8;--d:10.8s;--dl:-6.4s;--sway:13px"></span>
+    <span class="sf-flake" style="--x:46%;--s:10px;--o:0.82;--d:11.9s;--dl:-3.5s;--sway:-15px">❄</span>
+    <span class="sf-dot" style="--x:76%;--s:8px;--o:0.85;--d:9.7s;--dl:-8.1s;--sway:14px"></span>
   </div>
 
   <!-- Полупрозрачный океанический пейзаж, хищник и новогодняя ёлка с подарком в углу -->
@@ -2388,84 +2427,64 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="toast" id="toast">Готово</div>
 
   <div class="app-shell">
-    <!-- OCEAN PANORAMA × NEW YEAR 2027 TOP BAR -->
+    <!-- PANORAMIC WINTER HEADER: СЕВЕРНЫЙ ОКЕАН × НОВЫЙ ГОД 2027 -->
     <header class="topbar">
-      <!-- Яркая мигающая новогодняя гирлянда с ореолами по верхнему краю шапки -->
+      <!-- Изогнутая новогодняя гирлянда с 12 светящимися лампочками -->
       <svg class="ny-garland" viewBox="0 0 500 24" preserveAspectRatio="none" fill="none" aria-hidden="true">
-        <path d="M0 3 Q62 16 125 6 T250 9 T375 6 T500 3" stroke="#264B63" stroke-width="1.6"/>
-        <g class="ny-bulb"><circle cx="28" cy="9" r="6.8" fill="#FF1736" fill-opacity="0.32"/><circle cx="28" cy="9" r="3.6" fill="#FF2E4C"/></g>
-        <g class="ny-bulb b2"><circle cx="74" cy="11" r="6.8" fill="#FFD166" fill-opacity="0.34"/><circle cx="74" cy="11" r="3.6" fill="#FFE082"/></g>
-        <g class="ny-bulb b3"><circle cx="122" cy="8" r="6.8" fill="#00D4FF" fill-opacity="0.34"/><circle cx="122" cy="8" r="3.6" fill="#38BDF8"/></g>
-        <g class="ny-bulb b4"><circle cx="170" cy="10" r="6.8" fill="#22C55E" fill-opacity="0.34"/><circle cx="170" cy="10" r="3.6" fill="#4ADE80"/></g>
-        <g class="ny-bulb"><circle cx="218" cy="11" r="6.8" fill="#FF1736" fill-opacity="0.32"/><circle cx="218" cy="11" r="3.6" fill="#FF2E4C"/></g>
-        <g class="ny-bulb b2"><circle cx="266" cy="9" r="6.8" fill="#FFF3C4" fill-opacity="0.36"/><circle cx="266" cy="9" r="3.6" fill="#FFFFFF"/></g>
-        <g class="ny-bulb b3"><circle cx="314" cy="10" r="6.8" fill="#00D4FF" fill-opacity="0.34"/><circle cx="314" cy="10" r="3.6" fill="#38BDF8"/></g>
-        <g class="ny-bulb b4"><circle cx="362" cy="8" r="6.8" fill="#FFD166" fill-opacity="0.34"/><circle cx="362" cy="8" r="3.6" fill="#FFE082"/></g>
-        <g class="ny-bulb"><circle cx="410" cy="10" r="6.8" fill="#22C55E" fill-opacity="0.34"/><circle cx="410" cy="10" r="3.6" fill="#4ADE80"/></g>
-        <g class="ny-bulb b2"><circle cx="458" cy="9" r="6.8" fill="#FF1736" fill-opacity="0.32"/><circle cx="458" cy="9" r="3.6" fill="#FF2E4C"/></g>
+        <path d="M0 3 Q50 15 100 6 T200 8 T300 7 T400 8 T500 3" stroke="#1E3F54" stroke-width="1.5"/>
+        <g class="ny-bulb"><circle cx="20" cy="8" r="6.5" fill="#FFD166" fill-opacity="0.34"/><circle cx="20" cy="8" r="3.4" fill="#FFD166"/></g>
+        <g class="ny-bulb b2"><circle cx="62" cy="10" r="6.5" fill="#FF2A55" fill-opacity="0.34"/><circle cx="62" cy="10" r="3.4" fill="#FF2A55"/></g>
+        <g class="ny-bulb b3"><circle cx="104" cy="7" r="6.5" fill="#00F5D4" fill-opacity="0.34"/><circle cx="104" cy="7" r="3.4" fill="#00F5D4"/></g>
+        <g class="ny-bulb b4"><circle cx="146" cy="9" r="6.5" fill="#38BDF8" fill-opacity="0.34"/><circle cx="146" cy="9" r="3.4" fill="#38BDF8"/></g>
+        <g class="ny-bulb"><circle cx="188" cy="8" r="6.5" fill="#FFD166" fill-opacity="0.34"/><circle cx="188" cy="8" r="3.4" fill="#FFD166"/></g>
+        <g class="ny-bulb b2"><circle cx="230" cy="10" r="6.5" fill="#FF2A55" fill-opacity="0.34"/><circle cx="230" cy="10" r="3.4" fill="#FF2A55"/></g>
+        <g class="ny-bulb b3"><circle cx="272" cy="8" r="6.5" fill="#00F5D4" fill-opacity="0.34"/><circle cx="272" cy="8" r="3.4" fill="#00F5D4"/></g>
+        <g class="ny-bulb b4"><circle cx="314" cy="9" r="6.5" fill="#38BDF8" fill-opacity="0.34"/><circle cx="314" cy="9" r="3.4" fill="#38BDF8"/></g>
+        <g class="ny-bulb"><circle cx="356" cy="8" r="6.5" fill="#FFD166" fill-opacity="0.34"/><circle cx="356" cy="8" r="3.4" fill="#FFD166"/></g>
+        <g class="ny-bulb b2"><circle cx="398" cy="9" r="6.5" fill="#FF2A55" fill-opacity="0.34"/><circle cx="398" cy="9" r="3.4" fill="#FF2A55"/></g>
+        <g class="ny-bulb b3"><circle cx="440" cy="8" r="6.5" fill="#00F5D4" fill-opacity="0.34"/><circle cx="440" cy="8" r="3.4" fill="#00F5D4"/></g>
+        <g class="ny-bulb b4"><circle cx="480" cy="6" r="6.5" fill="#38BDF8" fill-opacity="0.34"/><circle cx="480" cy="6" r="3.4" fill="#38BDF8"/></g>
       </svg>
 
       <svg class="ocean-panorama" viewBox="0 0 500 96" preserveAspectRatio="none" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#020A14"/>
-            <stop offset="55%" stop-color="#072238"/>
-            <stop offset="100%" stop-color="#051A2C"/>
+            <stop offset="0%" stop-color="#020813"/>
+            <stop offset="58%" stop-color="#071E30"/>
+            <stop offset="100%" stop-color="#041524"/>
           </linearGradient>
           <linearGradient id="aurora1" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stop-color="#00FFAA" stop-opacity="0"/>
-            <stop offset="30%" stop-color="#00FFAA" stop-opacity="0.28"/>
-            <stop offset="65%" stop-color="#00D4FF" stop-opacity="0.30"/>
-            <stop offset="100%" stop-color="#A855F7" stop-opacity="0"/>
+            <stop offset="0%" stop-color="#00F5D4" stop-opacity="0"/>
+            <stop offset="28%" stop-color="#00F5D4" stop-opacity="0.26"/>
+            <stop offset="62%" stop-color="#10B981" stop-opacity="0.22"/>
+            <stop offset="88%" stop-color="#38BDF8" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
           </linearGradient>
           <linearGradient id="aurora2" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stop-color="#38BDF8" stop-opacity="0"/>
-            <stop offset="40%" stop-color="#A855F7" stop-opacity="0.22"/>
-            <stop offset="75%" stop-color="#00FFAA" stop-opacity="0.24"/>
-            <stop offset="100%" stop-color="#00D4FF" stop-opacity="0"/>
-          </linearGradient>
-          <linearGradient id="rayGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.24"/>
-            <stop offset="100%" stop-color="#00D4FF" stop-opacity="0"/>
+            <stop offset="45%" stop-color="#00F5D4" stop-opacity="0.20"/>
+            <stop offset="85%" stop-color="#38BDF8" stop-opacity="0.18"/>
+            <stop offset="100%" stop-color="#00F5D4" stop-opacity="0"/>
           </linearGradient>
         </defs>
         <rect width="500" height="96" fill="url(#skyGrad)"/>
-        <!-- Северное сияние над зимним ночным океаном -->
-        <path d="M0 24 Q90 4 190 20 T390 12 T500 22 L500 38 Q390 26 280 34 T90 28 L0 36 Z" fill="url(#aurora1)"/>
-        <path d="M40 16 Q160 2 270 18 T480 10 L480 28 Q340 20 220 29 T40 26 Z" fill="url(#aurora2)"/>
-        <!-- Звёзды и лёгкое сияние горизонта -->
-        <circle cx="96" cy="14" r="1" fill="#B8ECFF" fill-opacity="0.7"/>
-        <circle cx="174" cy="12" r="1.2" fill="#00D4FF" fill-opacity="0.65"/>
-        <circle cx="298" cy="16" r="1" fill="#E0F7FF" fill-opacity="0.6"/>
-        <circle cx="386" cy="13" r="1.1" fill="#FFD166" fill-opacity="0.75"/>
-        <!-- Лучи света сквозь толщу воды -->
-        <polygon points="150,28 195,28 162,96 104,96" fill="url(#rayGrad)"/>
-        <polygon points="245,28 282,28 260,96 214,96" fill="url(#rayGrad)"/>
-        <polygon points="345,30 376,30 364,96 326,96" fill="url(#rayGrad)"/>
-        <!-- Горизонт и мягкие океанские волны -->
-        <path d="M0 32 Q62 25 125 31 T250 30 T375 32 T500 29 L500 96 L0 96 Z" fill="#052136" fill-opacity="0.78"/>
-        <path d="M0 38 Q70 32 140 38 T280 37 T420 39 T500 36" stroke="#00D4FF" stroke-opacity="0.34" stroke-width="1.2"/>
-        <!-- Заснеженные новогодние ёлочки и подарочные коробки на краях панорамы -->
-        <g opacity="0.58">
-          <polygon points="222,42 211,64 233,64" fill="#15803D"/>
-          <polygon points="222,52 208,76 236,76" fill="#166534"/>
-          <polygon points="222,42 216,53 228,53" fill="#F0FAFF"/>
-          <circle cx="222" cy="41" r="2" fill="#FFD166"/>
-          <rect x="236" y="65" width="12" height="11" rx="1.5" fill="#FF1E38"/>
-          <rect x="241" y="65" width="2.2" height="11" fill="#FFD166"/>
-          <rect x="236" y="69.5" width="12" height="2.2" fill="#FFD166"/>
-        </g>
-        <g opacity="0.62">
-          <polygon points="480,38 468,62 492,62" fill="#15803D"/>
-          <polygon points="480,50 465,76 495,76" fill="#166534"/>
-          <polygon points="480,38 474,49 486,49" fill="#F0FAFF"/>
-          <circle cx="480" cy="37" r="2" fill="#FFD166"/>
-          <rect x="454" y="66" width="12" height="10" rx="1.5" fill="#00B8E6"/>
-          <rect x="459" y="66" width="2.2" height="10" fill="#FFFFFF"/>
-          <rect x="454" y="70" width="12" height="2.2" fill="#FFFFFF"/>
-        </g>
-        <!-- Силуэт океанического хищника (акула/косатка) в глубине -->
-        <path d="M276 70 C298 58, 326 53, 352 55 L366 39 C370 49, 375 55, 383 59 C398 61, 412 66, 424 71 C408 76, 392 77, 376 75 L386 85 C372 80, 362 76, 352 74 C326 75, 302 79, 282 88 L290 74 Z" fill="#020B13" fill-opacity="0.82" stroke="#00D4FF" stroke-opacity="0.28" stroke-width="0.9"/>
+        <!-- Переливающееся изумрудно-бирюзовое северное сияние -->
+        <path d="M120 20 Q210 2 310 18 T495 10 L495 30 Q370 22 270 32 T120 30 Z" fill="url(#aurora1)"/>
+        <path d="M180 12 Q290 0 390 16 T500 12 L500 24 Q390 18 280 26 T180 22 Z" fill="url(#aurora2)"/>
+        <!-- Лёгкие звёзды -->
+        <circle cx="152" cy="14" r="1" fill="#E0F2FE" fill-opacity="0.75"/>
+        <circle cx="242" cy="11" r="1.2" fill="#BAE6FD" fill-opacity="0.8"/>
+        <circle cx="332" cy="15" r="1" fill="#FFFFFF" fill-opacity="0.7"/>
+        <circle cx="422" cy="12" r="1.1" fill="#FFD166" fill-opacity="0.75"/>
+        <!-- Заснеженный дальний берег и силуэты елей -->
+        <path d="M190 54 Q260 44 340 50 T500 46 L500 58 L190 58 Z" fill="#0B2A40" fill-opacity="0.7"/>
+        <path d="M210 51 L216 37 L222 51 Z M224 52 L231 35 L238 52 Z M448 49 L455 34 L462 49 Z M464 50 L472 32 L480 50 Z" fill="#0E3B43" fill-opacity="0.82"/>
+        <path d="M213 44 L216 37 L219 44 Z M228 43 L231 35 L234 43 Z M452 41 L455 34 L458 41 Z M469 40 L472 32 L475 40 Z" fill="#E0F2FE" fill-opacity="0.78"/>
+        <!-- Мягкие океанские волны внизу -->
+        <path d="M0 54 Q70 48 140 54 T280 52 T420 55 T500 51 L500 96 L0 96 Z" fill="#04192A" fill-opacity="0.88"/>
+        <path d="M0 58 Q75 53 150 58 T300 57 T450 59 T500 56" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="1.1"/>
+        <!-- Силуэт океанического хищника в глубине -->
+        <path d="M276 74 C298 63, 326 58, 352 60 L366 45 C370 54, 375 60, 383 64 C398 66, 412 70, 424 75 C408 80, 392 81, 376 79 L386 88 C372 83, 362 80, 352 78 C326 79, 302 83, 282 91 L290 78 Z" fill="#020A12" fill-opacity="0.88" stroke="#38BDF8" stroke-opacity="0.3" stroke-width="0.9"/>
       </svg>
 
       <div class="brand-row">
@@ -2483,14 +2502,17 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
               <span class="sonar-ring r2"></span>
               <span class="pulse-dot"></span>
             </span>
+            <span class="candy-loader sm" id="headerCandyLoader" style="display:none;" aria-hidden="true"></span>
             <span id="netStatus">Синхронизация...</span>
           </div>
         </div>
       </div>
       <div class="topbar-actions">
-        <span class="ny-badge-2027" aria-label="Новый год 2027">❄ 2027</span>
+        <span class="ny-badge-2027" aria-label="Новый год 2027">
+          <span class="santa-hat-2">2<svg class="santa-hat-svg" viewBox="0 0 18 14" fill="none" aria-hidden="true"><path d="M2 11 C4 4 10 2 15 5 C12 6 11 8 11 11 Z" fill="#FF1736"/><rect x="1" y="10" width="11" height="2.6" rx="1.3" fill="#FFFFFF"/><circle cx="15.5" cy="5.5" r="2" fill="#FFFFFF"/></svg></span>027<span style="color:#FFD166;font-size:11px;margin-left:1px;">✦</span>
+        </span>
         <button class="icon-btn" id="btnRefresh" onclick="fetchData(true)" aria-label="Обновить данные">
-          <span class="candy-spinner" aria-hidden="true"></span>
+          <span class="candy-loader" aria-hidden="true"></span>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
             <polyline points="21 3 21 9 15 9"/>
@@ -2553,7 +2575,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="alga-gills" aria-hidden="true"><span></span><span></span><span></span></div>
         <div class="card-head" style="padding-right:34px;margin-bottom:8px;">
           <span class="card-label">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="3" y="9" width="18" height="12" rx="2.5" fill="#FF1736" fill-opacity="0.22" stroke="#FF2A55" stroke-width="1.8"/>
+              <path d="M3 13h18M12 9v12" stroke="#FFD166" stroke-width="2"/>
+              <path d="M12 9C10 5 6 5 6 7.5C6 9 9 9 12 9ZM12 9C14 5 18 5 18 7.5C18 9 15 9 12 9Z" fill="#FF2A55" stroke="#FFD166" stroke-width="1.1"/>
+            </svg>
             КАРТА «АЛГА» __ALGA_MASK__
           </span>
         </div>
@@ -2561,14 +2587,22 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div style="font-size:28px;font-weight:900;letter-spacing:-0.8px;color:#fff;font-variant-numeric:tabular-nums;" id="algaBalanceVal">— ₽</div>
           <div style="font-size:12px;color:var(--muted);font-weight:600;" id="algaBalanceMeta">ожидает синхр.</div>
         </div>
-        <a class="btn primary" style="width:100%" href="https://alga-card.ru/balance/#autosync" target="_blank" rel="noopener">Обновить Алгу</a>
+        <a class="btn primary" id="btnSyncAlga" style="width:100%" href="https://alga-card.ru/balance/#autosync" target="_blank" rel="noopener" onclick="onAlgaSyncClick(this)">Обновить Алгу</a>
       </div>
 
       <!-- Расписание (Авто | Сегодня | Завтра | Неделя) -->
       <div class="card">
         <div class="sched-head">
           <span class="card-label">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <polygon points="12,2 6,11 18,11" fill="#16A34A"/>
+              <polygon points="12,8 4.5,18 19.5,18" fill="#15803D"/>
+              <polygon points="12,2 9.2,6.5 14.8,6.5" fill="#F0F9FF"/>
+              <rect x="10.6" y="18" width="2.8" height="3.5" rx="0.8" fill="#92400E"/>
+              <circle cx="10" cy="10" r="1.1" fill="#FFD166"/>
+              <circle cx="14" cy="13.5" r="1.1" fill="#FF2A55"/>
+              <circle cx="9.5" cy="15.5" r="1.1" fill="#38BDF8"/>
+            </svg>
             РАСПИСАНИЕ
           </span>
           <div class="seg">
@@ -2589,15 +2623,16 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div id="breakBannerSlot"></div>
 
         <div id="lessonsList">
-          <div class="skeleton"></div>
-          <div class="skeleton"></div>
-          <div class="skeleton"></div>
+          <div class="init-loader-box">
+            <span class="candy-loader lg" aria-hidden="true"></span>
+            <span>Загрузка расписания...</span>
+          </div>
         </div>
       </div>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension-v1.5.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.5 (.zip)</a>
+        <a href="/extension-v1.6.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.6 (.zip)</a>
       </div>
     </section>
 
@@ -2747,10 +2782,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const ALGA_CARD_NUMBER = __ALGA_CARD_JSON__;
     const BUS_STATION_ID = "2393323281055814";
     const BUS_PLATFORM_ID = "2393220201841489";
-    const BUS_STOP_OFFSET_MIN = 3;
+    const BUS_STOP_OFFSET_MIN = 0;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v13";
+    const STORAGE_KEY = "ufa_widget_cache_v14";
 
     let appData = null;
     let dayMode = "auto";
@@ -2865,6 +2900,23 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function closeSheetBg(e, id) { if (e.target.id === id) closeSheet(id); }
 
     /* ==================== КАРТА АЛГА ==================== */
+    let algaBtnTimer = null;
+    function onAlgaSyncClick(btn) {
+      if (!btn) return;
+      btn.innerHTML = '<span class="candy-loader sm" aria-hidden="true"></span> Обновление Алги...';
+      clearTimeout(algaBtnTimer);
+      algaBtnTimer = setTimeout(() => {
+        btn.textContent = "Обновить Алгу";
+        fetchData(false);
+      }, 6500);
+    }
+    window.addEventListener("focus", () => {
+      const btn = document.getElementById("btnSyncAlga");
+      if (btn && btn.querySelector(".candy-loader")) {
+        btn.textContent = "Обновить Алгу";
+        fetchData(false);
+      }
+    });
     function copyAlgaNumber() {
       if (!ALGA_CARD_NUMBER) { showToast("Номер карты не задан в ENV"); return; }
       const done = () => showToast("Номер скопирован");
@@ -3061,7 +3113,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function setBusSyncButtonsState(syncing) {
       const homeBtn = document.getElementById("btnSyncBusHome");
       const tabBtn = document.getElementById("btnSyncBusTab");
-      const spinHtml = '<span class="candy-spinner" aria-hidden="true"></span> Синхронизация...';
+      const hdrCandy = document.getElementById("headerCandyLoader");
+      const spinHtml = '<span class="candy-loader sm" aria-hidden="true"></span> Синхронизация...';
       if (homeBtn) {
         homeBtn.innerHTML = syncing ? spinHtml : "Синхр. 2ГИС";
         homeBtn.disabled = syncing;
@@ -3070,6 +3123,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         tabBtn.innerHTML = syncing ? spinHtml : "Синхр. 2ГИС ⚡";
         tabBtn.disabled = syncing;
       }
+      if (hdrCandy) hdrCandy.style.display = syncing ? "inline-block" : "none";
     }
 
     function openBusEditor() {
@@ -3130,8 +3184,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!busSyncPending) return;
         busSyncPending = false;
         setBusSyncButtonsState(false);
-        showToast("Установите/обновите расширение v1.5.0");
-      }, 12000);
+        showToast("Установите/обновите расширение v1.6.0");
+      }, 28000);
     }
 
     window.addEventListener("message", (event) => {
@@ -3597,7 +3651,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const btn = document.getElementById("btnRefresh");
       const sonar = document.getElementById("netSonar");
       const status = document.getElementById("netStatus");
+      const hdrCandy = document.getElementById("headerCandyLoader");
       btn.classList.add("loading");
+      if (hdrCandy) hdrCandy.style.display = "inline-block";
       try {
         const resp = await fetch(`/api/data?force=${force ? 1 : 0}`, { cache: "no-store", credentials: "same-origin" });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -3627,6 +3683,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
       } finally {
         btn.classList.remove("loading");
+        if (hdrCandy && !busSyncPending) hdrCandy.style.display = "none";
       }
     }
 
@@ -3676,7 +3733,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v13";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v14";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3700,7 +3757,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip" || url.pathname === "/extension-v1.6.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3879,7 +3936,7 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="extension-v1.5.zip"',
+            "Content-Disposition": 'attachment; filename="extension-v1.6.zip"',
             "Cache-Control": "no-store, no-cache",
         },
     )
@@ -3965,7 +4022,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v13 (DEEP OCEAN × WINTER 2027 + EXTENSION v1.5.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v14 (DEEP OCEAN × WINTER 2027 + EXTENSION v1.6.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -3987,6 +4044,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.6.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.5.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.4.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.3.zip", handle_extension_zip)
