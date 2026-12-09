@@ -1,0 +1,20 @@
+# Secrets & local config
+.env
+.env.*
+config.json
+
+# Runtime cache
+cache.json
+cache.json.tmp
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Logs & temporary archives
+*.log
+*.zip
+.DS_Store
