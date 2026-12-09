@@ -1093,7 +1093,6 @@ async def _fetch_bus_from_portals(session: aiohttp.ClientSession) -> tuple[list[
     portal_urls = [
         ("bustime", "https://bustime.ru/ufa/bus-165/"),
         ("bustime", "https://ru.busti.me/ufa/bus-165/"),
-        ("ufatransport", "https://ufatransport.ru/routes/165"),
     ]
     for src_code, url in portal_urls:
         try:
@@ -1348,7 +1347,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v8 — LOW-CPU + EXTENSION SYNC)
+# HTML / PWA ИНТЕРФЕЙС (v9 — LOW-CPU + EXTENSION v1.1.0)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -2200,8 +2199,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="bus-upcoming-row" id="busUpcomingHome"></div>
 
         <div class="btn-row">
-          <button class="btn primary" onclick="openSheet('sheetBuses')">Все рейсы</button>
-          <a class="btn" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">2ГИС маршрут ↗</a>
+          <button class="btn" onclick="openSheet('sheetBuses')">Все рейсы</button>
+          <a class="btn primary" href="__BUS_2GIS_URL__#autosync" target="_blank" rel="noopener">Синхр. 2ГИС</a>
         </div>
       </div>
 
@@ -2218,10 +2217,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div style="font-size:28px;font-weight:900;letter-spacing:-0.8px;color:#fff;font-variant-numeric:tabular-nums;" id="algaBalanceVal">— ₽</div>
           <div style="font-size:12px;color:var(--muted);font-weight:600;" id="algaBalanceMeta">ожидает синхр.</div>
         </div>
-        <div class="btn-row" style="grid-template-columns:1fr 1fr 1fr;">
+        <div class="btn-row">
           <button class="btn" onclick="copyAlgaNumber()">Скопировать</button>
           <a class="btn primary" href="https://alga-card.ru/balance/#autosync" target="_blank" rel="noopener">Обновить Алгу</a>
-          <a class="btn" href="https://alga-card.ru" target="_blank" rel="noopener">Сайт Алга ↗</a>
         </div>
       </div>
 
@@ -2386,7 +2384,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v8";
+    const STORAGE_KEY = "ufa_widget_cache_v9";
 
     let appData = null;
     let dayMode = "auto";
@@ -3205,7 +3203,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v8";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v9";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3494,7 +3492,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v8 (LOW-CPU + EXTENSION SYNC) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v9 (LOW-CPU + EXTENSION v1.1.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 

@@ -1,6 +1,22 @@
 (() => {
   const IS_AUTOSYNC = location.hash.toLowerCase().includes("autosync");
+  if (!IS_AUTOSYNC) return;
+
+  const MSG_SOURCE = "ufa165_2gis_hook";
   let synced = false;
+  let clickedRoute165 = false;
+
+  // Внедряем скрипт в контекст страницы как можно раньше (document_start) для __INITIAL_STATE__ + fetch/XHR
+  function injectPageHook() {
+    try {
+      const s = document.createElement("script");
+      s.src = chrome.runtime.getURL("inject_2gis.js");
+      s.async = false;
+      (document.head || document.documentElement).appendChild(s);
+      s.onload = () => s.remove();
+    } catch (e) {}
+  }
+  injectPageHook();
 
   function showCrimsonToast(text) {
     const existing = document.getElementById("ufa-ext-toast");
@@ -23,7 +39,7 @@
       fontWeight: "700",
       boxShadow: "0 8px 24px rgba(255, 30, 39, 0.35)"
     });
-    document.body.appendChild(el);
+    (document.body || document.documentElement).appendChild(el);
   }
 
   function normalizeTimes(rawList) {
@@ -34,45 +50,79 @@
       const tot = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
       if (tot >= 300 && tot <= 1435) set.add(tot);
     }
-    return Array.from(set).sort((a, b) => a - b).map((t) =>
-      `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`
+    return Array.from(set)
+      .sort((a, b) => a - b)
+      .map((t) => `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`);
+  }
+
+  function sendScheduleToServer(weekdays, weekends) {
+    if (synced) return;
+    const wd = normalizeTimes(weekdays || []);
+    const we = normalizeTimes(weekends && weekends.length ? weekends : wd);
+    if (wd.length < 4) return;
+
+    synced = true;
+    chrome.runtime.sendMessage(
+      { type: "SYNC_BUS", weekdays: wd, weekends: we },
+      (resp) => {
+        if (resp && resp.ok) {
+          showCrimsonToast(`Рейсы №165 синхронизированы (${wd.length})`);
+          setTimeout(() => {
+            chrome.runtime.sendMessage({ type: "CLOSE_TAB" });
+          }, 1500);
+        } else {
+          synced = false;
+          showCrimsonToast("Ошибка синхронизации №165");
+        }
+      }
     );
   }
 
-  function extractFromStateScripts() {
-    const scripts = Array.from(document.querySelectorAll("script"));
-    for (const s of scripts) {
-      const txt = s.textContent || "";
-      if (!txt.includes("initialState") && !txt.includes("__INITIAL_STATE__")) continue;
-      if (!txt.includes("165")) continue;
-      const matches = [];
-      // Ищем фрагменты рядом с маршрутом 165
-      const idx165 = txt.indexOf('"165"');
-      if (idx165 !== -1) {
-        const slice = txt.slice(Math.max(0, idx165 - 500), Math.min(txt.length, idx165 + 6000));
-        const times = slice.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
-        matches.push(...times);
-      }
-      const norm = normalizeTimes(matches);
-      if (norm.length >= 4) {
-        return { weekdays: norm, weekends: norm };
-      }
+  // Слушаем результаты от page-world перехватчика (способы 1 и 2: __INITIAL_STATE__, fetch, XHR)
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data || event.data.source !== MSG_SOURCE) return;
+    sendScheduleToServer(event.data.weekdays, event.data.weekends);
+  });
+
+  // Способ 3: DOM-парсинг + авто-клик по плашке маршрута 165 на странице остановки
+  function tryClickRoute165Badge() {
+    if (clickedRoute165 || synced || !document.body) return;
+    const clickables = Array.from(
+      document.querySelectorAll('a, button, [role="button"], [tabindex], span, div')
+    );
+    for (const el of clickables) {
+      if (el.children.length > 2) continue;
+      const txt = (el.textContent || "").trim();
+      if (txt !== "165" && txt !== "Автобус 165") continue;
+      if (el.offsetParent === null) continue;
+      const target = el.closest('a, button, [role="button"]') || el;
+      clickedRoute165 = true;
+      target.click();
+      return;
     }
-    return null;
   }
 
   function extractFromDom() {
-    const blocks = Array.from(document.querySelectorAll("div, section, article, li"));
+    if (!document.body) return null;
+    const blocks = Array.from(document.querySelectorAll("div, section, article, ul, li, main"));
     const candidates = [];
     for (const el of blocks) {
       const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (!txt || txt.length > 2500) continue;
-      if (!/\b165\b/.test(txt)) continue;
-      if (txt.toLowerCase().includes("колхозный рынок") && !txt.toLowerCase().includes("дорогино") && !txt.toLowerCase().includes("якутова")) {
+      if (!txt || txt.length > 3500) continue;
+      const low = txt.toLowerCase();
+      // Если уже кликнули на 165 или блок явно относится к маршруту 165
+      const mentions165 = /\b165\b/.test(txt);
+      if (!mentions165 && !clickedRoute165) continue;
+      if (
+        low.includes("колхозный рынок") &&
+        !low.includes("дорогино") &&
+        !low.includes("якутова") &&
+        !low.includes("иглино")
+      ) {
         continue;
       }
-      const times = txt.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
-      const norm = normalizeTimes(times);
+      const matches = txt.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
+      const norm = normalizeTimes(matches);
       if (norm.length >= 4) {
         candidates.push(norm);
       }
@@ -84,40 +134,35 @@
     return null;
   }
 
-  function tryExtractAndSync() {
-    if (!IS_AUTOSYNC || synced) return;
-    const res = extractFromDom() || extractFromStateScripts();
-    if (!res || !res.weekdays || res.weekdays.length < 4) return;
-
-    synced = true;
-    chrome.runtime.sendMessage(
-      { type: "SYNC_BUS", weekdays: res.weekdays, weekends: res.weekends },
-      (resp) => {
-        if (resp && resp.ok) {
-          showCrimsonToast(`Рейсы №165 отправлены на сервер (${res.weekdays.length})`);
-          setTimeout(() => {
-            chrome.runtime.sendMessage({ type: "CLOSE_TAB" });
-          }, 1500);
-        } else {
-          showCrimsonToast("Ошибка отправки расписания №165");
-        }
-      }
-    );
+  function runDomPass() {
+    if (synced) return;
+    const domRes = extractFromDom();
+    if (domRes && domRes.weekdays.length >= 4) {
+      sendScheduleToServer(domRes.weekdays, domRes.weekends);
+      return;
+    }
+    if (!clickedRoute165) {
+      tryClickRoute165Badge();
+    }
   }
 
-  if (IS_AUTOSYNC) {
-    const observer = new MutationObserver(() => tryExtractAndSync());
-    observer.observe(document.documentElement || document.body, {
-      childList: true,
-      subtree: true
-    });
-    setTimeout(tryExtractAndSync, 800);
+  function startDomWatcher() {
+    if (!document.body) return;
+    const observer = new MutationObserver(() => runDomPass());
+    observer.observe(document.body, { childList: true, subtree: true });
+    setTimeout(runDomPass, 900);
     const pollId = setInterval(() => {
       if (synced) {
         clearInterval(pollId);
         return;
       }
-      tryExtractAndSync();
+      runDomPass();
     }, 900);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startDomWatcher, { once: true });
+  } else {
+    startDomWatcher();
   }
 })();
