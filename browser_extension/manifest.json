@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Ufa Sync v1.6 (Winter 2027)",
-  "version": "1.6.0",
+  "name": "Ufa Sync v1.7",
+  "version": "1.7.0",
   "description": "Фоновая синхронизация расписания автобуса №165 (ост. Детская библиотека, go.2gis.com/OVtvJ → Якутова/Дорогино) и баланса карты Алга с PWA-сервером.",
   "permissions": [
     "storage",

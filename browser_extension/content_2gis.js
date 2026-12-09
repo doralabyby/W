@@ -16,8 +16,8 @@
   let synced = false;
   let clickedScheduleTab = false;
   let clickedRoute165 = false;
+  let domAttempts = 0;
 
-  // Внедряем скрипт в контекст страницы (document_start) для перехвата XHR/fetch и initialState
   function injectPageHook() {
     try {
       const s = document.createElement("script");
@@ -29,13 +29,13 @@
   }
   injectPageHook();
 
-  function normalizeTimes(rawList) {
+  function normalizeExactTimes(rawList) {
     const set = new Set();
     for (const item of rawList || []) {
-      const m = String(item || "").match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+      const m = String(item || "").match(/^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/);
       if (!m) continue;
       const tot = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
-      if (tot >= 300 && tot <= 1435) set.add(tot);
+      if (tot >= 360 && tot <= 1410) set.add(tot);
     }
     return Array.from(set)
       .sort((a, b) => a - b)
@@ -44,28 +44,28 @@
 
   function sendScheduleToServer(weekdays, weekends) {
     if (synced) return;
-    const wd = normalizeTimes(weekdays || []);
-    const we = normalizeTimes(weekends && weekends.length ? weekends : wd);
-    if (wd.length < 4 || wd.length > 65) return;
+    const wd = normalizeExactTimes(weekdays || []);
+    const we = normalizeExactTimes(weekends && weekends.length ? weekends : wd);
+    // Отправляем только если есть структурированный список (валидация >= 18 рейсов в background.js)
+    if (wd.length < 4) return;
 
     synced = true;
     chrome.runtime.sendMessage(
       { type: "SYNC_BUS", weekdays: wd, weekends: we, station_id: BUS_STATION_ID },
       (resp) => {
         if (!resp || !resp.ok) {
+          if (resp && resp.partial) return; // background уже закрыл вкладку с уведомлением
           synced = false;
         }
       }
     );
   }
 
-  // Слушаем результаты от page-world перехватчика (XHR / fetch / initialState)
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== MSG_SOURCE) return;
     sendScheduleToServer(event.data.weekdays, event.data.weekends);
   });
 
-  // 1) Кликаем на вкладку «Расписание» в карточке остановки 2ГИС
   function tryClickScheduleTab() {
     if (clickedScheduleTab || synced || !document.body) return false;
     const els = Array.from(document.querySelectorAll('a, button, [role="tab"], [role="button"], div, span'));
@@ -82,7 +82,6 @@
     return false;
   }
 
-  // 2) Кликаем на фильтр маршрута «165» (включая «165 Якутова»)
   function tryClickRoute165Filter() {
     if (clickedRoute165 || synced || !document.body) return false;
     const clickables = Array.from(
@@ -100,53 +99,32 @@
     return false;
   }
 
-  // 3) Извлекаем ЧЧ:ММ строго для маршрута 165 из DOM вкладки «Расписание»
-  function extractFromDom() {
-    if (!document.body) return null;
-    const blocks = Array.from(document.querySelectorAll("div, section, article, ul, li, main"));
-    const candidates = [];
-    for (const el of blocks) {
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (!txt || txt.length > 4000) continue;
-      const low = txt.toLowerCase();
-      const mentions165 = /\b165\b/.test(txt);
-      if (!mentions165 && !clickedRoute165) continue;
-
-      // Исключаем только обратное направление «→ Колхозный рынок» (Якутова — наше нужное направление!)
-      if (
-        /(?:до|→|->|-|—)\s*колхозн/i.test(low) &&
-        !low.includes("якутов") &&
-        !low.includes("дорогин")
-      ) {
-        continue;
-      }
-
-      const matches = txt.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
-      const norm = normalizeTimes(matches);
-      if (norm.length >= 4 && norm.length <= 65) {
-        let score = norm.length;
-        if (low.includes("якутов")) score += 40;
-        if (mentions165) score += 20;
-        candidates.push({ score, times: norm });
-      }
+  // Строгий DOM-парсер: собираем ТОЛЬКО ячейки таблицы/списка расписания, содержащие ровно ЧЧ:ММ
+  function extractStructuredDomSchedule() {
+    if (!document.body || !clickedRoute165) return null;
+    const timeCells = Array.from(document.querySelectorAll("span, div, li, td, time")).filter((el) => {
+      if (el.children.length > 0) return false;
+      const t = (el.textContent || "").trim();
+      return /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(t);
+    });
+    const norm = normalizeExactTimes(timeCells.map((el) => el.textContent.trim()));
+    if (norm.length >= 18 && norm.length <= 65) {
+      return { weekdays: norm, weekends: norm };
     }
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.score - a.score);
-      return { weekdays: candidates[0].times, weekends: candidates[0].times };
+    // Если после 12 попыток 2ГИС показывает только 4–17 ближайших рейсов — передаём в background для уведомления
+    if (domAttempts >= 12 && norm.length >= 4 && norm.length < 18) {
+      return { weekdays: norm, weekends: norm };
     }
     return null;
   }
 
   function runDomPass() {
     if (synced) return;
-    if (!clickedScheduleTab) {
-      tryClickScheduleTab();
-    }
-    if (!clickedRoute165) {
-      tryClickRoute165Filter();
-    }
-    const domRes = extractFromDom();
-    if (domRes && domRes.weekdays.length >= 4) {
+    domAttempts += 1;
+    if (!clickedScheduleTab) tryClickScheduleTab();
+    if (!clickedRoute165) tryClickRoute165Filter();
+    const domRes = extractStructuredDomSchedule();
+    if (domRes) {
       sendScheduleToServer(domRes.weekdays, domRes.weekends);
     }
   }
@@ -155,14 +133,14 @@
     if (!document.body) return;
     const observer = new MutationObserver(() => runDomPass());
     observer.observe(document.body, { childList: true, subtree: true });
-    setTimeout(runDomPass, 800);
+    setTimeout(runDomPass, 900);
     const pollId = setInterval(() => {
       if (synced) {
         clearInterval(pollId);
         return;
       }
       runDomPass();
-    }, 900);
+    }, 1000);
   }
 
   if (document.readyState === "loading") {

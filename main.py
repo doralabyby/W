@@ -1144,17 +1144,105 @@ def load_alga_balance() -> dict[str, Any]:
     }
 
 
+DEFAULT_BUS_165_WEEKDAYS: list[str] = [
+    "07:03", "07:33", "08:03", "08:33", "09:03", "09:38", "10:13",
+    "10:48", "11:23", "11:58", "12:33", "13:08", "13:43", "14:18",
+    "14:53", "15:28", "16:03", "16:38", "17:13", "17:48", "18:18",
+    "18:48", "19:18", "19:48", "20:18", "20:48", "21:23",
+]
+DEFAULT_BUS_165_WEEKENDS: list[str] = list(DEFAULT_BUS_165_WEEKDAYS)
+
+
+def _hhmm_to_min(hhmm: str) -> int | None:
+    m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", str(hhmm or "").strip())
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def _is_valid_bus_schedule(times: list[str] | Any) -> bool:
+    """Проверяет, что расписание полное: >= 18 рейсов и нет дыр > 150 мин днём (07:00-21:00)."""
+    if not isinstance(times, list) or len(times) < 18:
+        return False
+    mins = sorted({m for t in times if (m := _hhmm_to_min(t)) is not None})
+    if len(mins) < 18:
+        return False
+    day_mins = [m for m in mins if 420 <= m <= 1260]
+    if len(day_mins) < 14:
+        return False
+    if day_mins[0] > 600 or day_mins[-1] < 1110:
+        return False
+    for i in range(1, len(day_mins)):
+        if day_mins[i] - day_mins[i - 1] > 150:
+            return False
+    return True
+
+
+def _default_bus_state(error: str | None = None) -> dict[str, Any]:
+    return {
+        "weekdays": list(DEFAULT_BUS_165_WEEKDAYS),
+        "weekends": list(DEFAULT_BUS_165_WEEKENDS),
+        "source": "default_real",
+        "source_label": "Базовый график (Детская библ.)",
+        "updated_ts": 0,
+        "updated_at": "",
+        "updated_date": "",
+        "stop_name": "Детская библиотека",
+        "stop_address": "ул. Первомайская, Уфа",
+        "station_id": BUS_165_STATION_ID,
+        "station_url": BUS_165_2GIS_STOP_URL,
+        "needs_client_sync": False,
+        "error": error,
+    }
+
+
+def _cleanup_broken_bus_files() -> None:
+    """Удаляет битый bus_165_custom.json и сбрасывает битый bus_165 в cache.json при старте."""
+    if BUS_CUSTOM_FILE.exists():
+        data = load_json(BUS_CUSTOM_FILE, {})
+        src = str(data.get("source") or "") if isinstance(data, dict) else ""
+        wd = data.get("weekdays") if isinstance(data, dict) else []
+        if src != "manual_edit" and not _is_valid_bus_schedule(wd):
+            logger.warning(
+                "[BUS-165] Обнаружен битый %s (рейсов=%d, source=%s) — удаляю и перехожу на базовый график",
+                BUS_CUSTOM_FILE.name,
+                len(wd) if isinstance(wd, list) else 0,
+                src,
+            )
+            try:
+                BUS_CUSTOM_FILE.unlink(missing_ok=True)
+            except Exception as exc:
+                logger.warning("[BUS-165] Не удалось удалить %s: %s", BUS_CUSTOM_FILE.name, exc)
+
+    if CACHE_FILE.exists():
+        cache = load_json(CACHE_FILE, {})
+        if isinstance(cache, dict) and isinstance(cache.get("bus_165"), dict):
+            b = cache["bus_165"]
+            if b.get("source") != "manual_edit" and not _is_valid_bus_schedule(b.get("weekdays")):
+                logger.warning("[BUS-165] Сброс битого расписания bus_165 в cache.json")
+                cache["bus_165"] = _default_bus_state()
+                save_json(CACHE_FILE, cache)
+
+
 def load_custom_bus_165() -> dict[str, Any] | None:
-    """Читает пользовательское расписание из bus_165_custom.json (наивысший приоритет)."""
+    """Читает пользовательское расписание из bus_165_custom.json (удаляя битое автоматическое)."""
     data = load_json(BUS_CUSTOM_FILE, {})
-    if isinstance(data, dict) and data.get("weekdays"):
-        data["station_id"] = BUS_165_STATION_ID
-        data["station_url"] = BUS_165_2GIS_STOP_URL
-        data.setdefault("stop_name", "Детская библиотека")
-        data.setdefault("stop_address", "ул. Первомайская, Уфа")
-        data["needs_client_sync"] = False
-        return data
-    return None
+    if not isinstance(data, dict) or not data.get("weekdays"):
+        return None
+    src = str(data.get("source") or "")
+    if src != "manual_edit" and not _is_valid_bus_schedule(data.get("weekdays")):
+        logger.warning("[BUS-165] Битый %s (рейсов=%d) удалён", BUS_CUSTOM_FILE.name, len(data.get("weekdays") or []))
+        try:
+            BUS_CUSTOM_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None
+    data["station_id"] = BUS_165_STATION_ID
+    data["station_url"] = BUS_165_2GIS_STOP_URL
+    data.setdefault("stop_name", "Детская библиотека")
+    data.setdefault("stop_address", "ул. Первомайская, Уфа")
+    data["needs_client_sync"] = False
+    return data
 
 
 async def fetch_bus_165_live() -> dict[str, Any]:
@@ -1162,15 +1250,15 @@ async def fetch_bus_165_live() -> dict[str, Any]:
     dt = now_ufa()
     async with make_http_session(TRANSPORT_TIMEOUT) as session:
         wd, we, src = await _fetch_bus_from_2gis(session)
-        if not wd:
+        if not _is_valid_bus_schedule(wd):
             wd, we, src = await _fetch_bus_from_portals(session)
 
-    if not wd:
-        raise RuntimeError("Не удалось получить расписание №165 с сервера (2ГИС и порталы недоступны)")
+    if not _is_valid_bus_schedule(wd):
+        raise RuntimeError("В 2ГИС/порталах нет полного дневного графика №165")
 
     return {
         "weekdays": wd,
-        "weekends": we or wd,
+        "weekends": we if _is_valid_bus_schedule(we) else wd,
         "source": src,
         "source_label": _bus_source_label(src),
         "updated_ts": dt.timestamp(),
@@ -1185,26 +1273,8 @@ async def fetch_bus_165_live() -> dict[str, Any]:
     }
 
 
-def _default_empty_bus_state(error: str | None = None) -> dict[str, Any]:
-    return {
-        "weekdays": [],
-        "weekends": [],
-        "source": "none",
-        "source_label": "Нажмите «Синхр. 2ГИС»",
-        "updated_ts": 0,
-        "updated_at": "",
-        "updated_date": "",
-        "stop_name": "Детская библиотека",
-        "stop_address": "ул. Первомайская, Уфа",
-        "station_id": BUS_165_STATION_ID,
-        "station_url": BUS_165_2GIS_STOP_URL,
-        "needs_client_sync": True,
-        "error": error,
-    }
-
-
 async def refresh_bus_165(cache: dict[str, Any], force: bool = False) -> dict[str, Any]:
-    """Приоритет: 1) bus_165_custom.json; 2) кэш 24ч; 3) парсер."""
+    """Приоритет: 1) валидный bus_165_custom.json; 2) валидный кэш 24ч; 3) парсер; 4) базовый график."""
     async with BUS_LOCK:
         custom = load_custom_bus_165()
         if custom is not None:
@@ -1221,12 +1291,19 @@ async def refresh_bus_165(cache: dict[str, Any], force: bool = False) -> dict[st
         else:
             existing = None
 
-        has_valid = bool(existing and existing.get("weekdays"))
+        has_valid = bool(
+            existing
+            and (
+                existing.get("source") == "manual_edit"
+                or _is_valid_bus_schedule(existing.get("weekdays"))
+            )
+        )
         age = dt.timestamp() - float(existing.get("updated_ts") or 0) if existing else BUS_CACHE_TTL + 1
 
-        if has_valid and ((not force and age < BUS_CACHE_TTL) or (force and age < 300)):
-            existing["needs_client_sync"] = False
-            return existing
+        if has_valid and existing is not None and existing.get("source") != "default_real":
+            if (not force and age < BUS_CACHE_TTL) or (force and age < 300):
+                existing["needs_client_sync"] = False
+                return existing
 
         try:
             fresh = await fetch_bus_165_live()
@@ -1235,13 +1312,13 @@ async def refresh_bus_165(cache: dict[str, Any], force: bool = False) -> dict[st
         except Exception as exc:
             logger.warning("[BUS-165] Серверное обновление не удалось: %s", exc)
             if has_valid and existing is not None:
-                existing["error"] = str(exc)
-                existing["needs_client_sync"] = age >= BUS_CACHE_TTL
+                existing["error"] = None
+                existing["needs_client_sync"] = False
                 cache["bus_165"] = existing
                 return existing
-            empty = _default_empty_bus_state(error=str(exc))
-            cache["bus_165"] = empty
-            return empty
+            fallback = _default_bus_state()
+            cache["bus_165"] = fallback
+            return fallback
 
 
 # ==============================================================================
@@ -1275,7 +1352,10 @@ async def refresh_all_data(force: bool = False, skip_bus: bool = False) -> dict[
         alga_data = load_alga_balance()
 
         if skip_bus:
-            bus_165 = load_custom_bus_165() or cache.get("bus_165") or _default_empty_bus_state()
+            cached_bus = cache.get("bus_165")
+            if not isinstance(cached_bus, dict) or (cached_bus.get("source") != "manual_edit" and not _is_valid_bus_schedule(cached_bus.get("weekdays"))):
+                cached_bus = None
+            bus_165 = load_custom_bus_165() or cached_bus or _default_bus_state()
         else:
             bus_165 = await refresh_bus_165(cache, force=force)
 
@@ -1354,7 +1434,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v14 — DEEP OCEAN × WINTER 2027 + CANDY CANE 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v15 — COZY WINTER OCEAN + CANDY CANE 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1362,16 +1442,19 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark only" />
+  <meta name="supported-color-schemes" content="dark" />
   <meta name="theme-color" content="#040D14" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Уфа 165 • Deep Ocean 2027</title>
+  <title>Уфа 165 • Cozy Winter Ocean</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <style>
     :root {
+      color-scheme: dark only;
       --bg: #040D14;
       --card: #091924;
       --card-elevated: #0E2333;
@@ -1396,6 +1479,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
     html, body {
+      color-scheme: dark only;
+      forced-color-adjust: none;
       margin: 0;
       padding: 0;
       background-color: var(--bg);
@@ -1410,8 +1495,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     body {
       background-image:
         radial-gradient(circle at 14% 0%, rgba(0, 212, 255, 0.13) 0%, transparent 42%),
-        radial-gradient(circle at 88% 18%, rgba(0, 78, 124, 0.28) 0%, transparent 46%),
-        linear-gradient(180deg, #040D14 0%, #05131E 55%, #030A10 100%);
+        radial-gradient(circle at 82% 5%, rgba(255, 196, 92, 0.09) 0%, transparent 36%),
+        radial-gradient(circle at 88% 22%, rgba(0, 78, 124, 0.26) 0%, transparent 46%),
+        radial-gradient(circle at 20% 82%, rgba(255, 196, 92, 0.05) 0%, transparent 38%),
+        linear-gradient(180deg, #040D14 0%, #051420 55%, #030A10 100%);
     }
 
     /* Полупрозрачный океанический водяной знак с хищником (без тяжёлых фильтров) */
@@ -1424,15 +1511,18 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       opacity: 0.06;
       pointer-events: none;
       z-index: 0;
+      forced-color-adjust: none;
     }
 
-    /* МНОГОСЛОЙНЫЙ ЧИСТЫЙ СНЕГОПАД (35 чисто-белых и ледяных элементов, z-index 40, без чёрных точек, 60 FPS GPU) */
+    /* УЮТНЫЙ ЧИСТЫЙ СНЕГОПАД (26 GPU-снежинок, z-index 40, contain, без инверсии цветов) */
     .snowfall {
       position: fixed;
       inset: 0;
       pointer-events: none;
       overflow: hidden;
       z-index: 40;
+      contain: layout style paint;
+      forced-color-adjust: none;
     }
     .snowfall .sf-dust {
       position: absolute;
@@ -1538,7 +1628,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(var(--nav-height) + 26px + env(safe-area-inset-bottom, 0px));
     }
 
-    /* OCEAN PANORAMA × NEW YEAR 2027 TOPBAR */
+    /* COZY WINTER OCEAN PANORAMA TOPBAR */
     .topbar {
       position: relative;
       display: flex;
@@ -1548,10 +1638,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       margin-bottom: 14px;
       padding: 20px 14px 13px;
       border-radius: 10px 22px 10px 22px;
-      border: 1px solid var(--border);
+      border: 1px solid rgba(186, 230, 253, 0.34);
       background: linear-gradient(180deg, #051624 0%, #072236 52%, #04131F 100%);
       overflow: hidden;
-      box-shadow: 0 10px 26px -16px rgba(0, 212, 255, 0.38);
+      box-shadow: 0 10px 26px -16px rgba(0, 212, 255, 0.36), inset 0 1px 16px rgba(255, 209, 102, 0.08);
+      forced-color-adjust: none;
     }
 
     .ny-garland {
@@ -1564,13 +1655,13 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       z-index: 3;
     }
     .ny-bulb {
-      animation: bulbTwinkle 2.4s ease-in-out infinite;
+      animation: bulbTwinkle 2.6s ease-in-out infinite;
     }
-    .ny-bulb.b2 { animation-delay: 0.6s; }
-    .ny-bulb.b3 { animation-delay: 1.2s; }
-    .ny-bulb.b4 { animation-delay: 1.8s; }
+    .ny-bulb.b2 { animation-delay: 0.65s; }
+    .ny-bulb.b3 { animation-delay: 1.3s; }
+    .ny-bulb.b4 { animation-delay: 1.95s; }
     @keyframes bulbTwinkle {
-      0%, 100% { opacity: 0.52; }
+      0%, 100% { opacity: 0.58; }
       50% { opacity: 1; }
     }
 
@@ -1581,37 +1672,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       align-items: center;
       gap: 7px;
       flex-shrink: 0;
-    }
-
-    .ny-badge-2027 {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 5px 11px 4px 10px;
-      border-radius: 8px 14px 8px 14px;
-      background: linear-gradient(135deg, rgba(14, 116, 144, 0.72), rgba(7, 30, 48, 0.9));
-      border: 1.5px solid rgba(186, 230, 253, 0.88);
-      color: #F0F9FF;
-      font-size: 14px;
-      font-weight: 900;
-      letter-spacing: 0.9px;
-      font-variant-numeric: tabular-nums;
-      text-shadow: 0 0 8px rgba(186, 230, 253, 0.95);
-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.55), inset 0 1px 4px rgba(255, 255, 255, 0.45);
-      white-space: nowrap;
-    }
-    .santa-hat-2 {
-      position: relative;
-      display: inline-block;
-    }
-    .santa-hat-svg {
-      position: absolute;
-      top: -10px;
-      left: -4px;
-      width: 15px;
-      height: 12px;
-      pointer-events: none;
     }
 
     .ocean-panorama {
@@ -1731,8 +1791,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       border-radius: 8px 22px 8px 22px;
       padding: 18px 16px 16px;
       margin-bottom: 14px;
-      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 0 20px rgba(56, 189, 248, 0.12);
+      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 0 20px rgba(56, 189, 248, 0.11), inset 0 1px 0 rgba(255, 224, 150, 0.12);
       overflow: hidden;
+      contain: layout style paint;
+      forced-color-adjust: none;
     }
 
     .card::before {
@@ -1842,31 +1904,35 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       overflow: hidden;
     }
 
-    .turbo-fill {
+    .turbo-fill,
+    .progress-fill,
+    .bus-progress-fill,
+    .lesson-progress-fill {
       position: relative;
       height: 100%;
       width: 0%;
       border-radius: 999px;
       background-color: #FFFFFF !important;
-      background-image: repeating-linear-gradient(
+      background: repeating-linear-gradient(
         -45deg,
         #FF1736 0px,
-        #FF1736 9px,
-        #FFFFFF 9px,
-        #FFFFFF 18px
+        #FF1736 10px,
+        #FFFFFF 10px,
+        #FFFFFF 20px
       ) !important;
-      background-size: 25.45px 25.45px !important;
+      background-size: 28.28px 28.28px !important;
       box-shadow:
-        inset 0 3px 4px rgba(255, 255, 255, 0.75),
-        inset 0 -2px 4px rgba(120, 0, 20, 0.45),
-        0 0 12px rgba(255, 23, 54, 0.5);
-      animation: candyRollRight 1.3s linear infinite !important;
+        inset 0 2px 3px rgba(255, 255, 255, 0.85),
+        inset 0 -1px 2px rgba(200, 16, 46, 0.35),
+        0 0 10px rgba(255, 23, 54, 0.55) !important;
+      animation: candyRollRight 1.4s linear infinite !important;
       transition: width 0.5s linear;
       overflow: hidden;
       will-change: width, background-position;
+      forced-color-adjust: none;
     }
 
-    .turbo-plasma { display: none; }
+    .turbo-plasma { display: none !important; }
 
     .turbo-tip {
       position: absolute;
@@ -1881,12 +1947,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     .turbo-fill.turbo-fast {
-      animation-duration: 0.7s !important;
+      animation-duration: 0.75s !important;
     }
 
     @keyframes candyRollRight {
       0% { background-position: 0 0; }
-      100% { background-position: 25.45px 0; }
+      100% { background-position: 28.28px 0; }
     }
 
     /* BUS 165 */
@@ -1979,6 +2045,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .bus-mini-in { font-size: 11.5px; color: var(--accent-mid); font-weight: 700; }
 
     .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn-row-3 { display: grid; grid-template-columns: 1fr 1.05fr 1.1fr; gap: 7px; }
+    .btn-row-3 .btn { padding: 10px 6px 9px; font-size: 12px; white-space: nowrap; }
     .btn {
       position: relative;
       display: inline-flex;
@@ -2161,11 +2229,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .lesson-card.current {
       background: linear-gradient(145deg, rgba(0, 212, 255, 0.16), #0B2030);
       border-color: rgba(0, 212, 255, 0.72);
+      box-shadow: 0 0 12px -4px rgba(0, 212, 255, 0.35);
       animation: activeBorderPulse 2.6s ease-in-out infinite;
     }
     @keyframes activeBorderPulse {
-      0%, 100% { border-color: rgba(0, 212, 255, 0.4); box-shadow: 0 0 0 0 rgba(0, 212, 255, 0); }
-      50% { border-color: rgba(0, 212, 255, 0.92); box-shadow: 0 0 14px -2px rgba(0, 212, 255, 0.5); }
+      0%, 100% { border-color: rgba(0, 212, 255, 0.38); }
+      50% { border-color: rgba(0, 212, 255, 0.92); }
     }
 
     .lesson-main { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -2371,43 +2440,34 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <!-- Многослойный чистый снегопад (35 белых/ледяных элементов, z-index 40, без чёрных точек) -->
+  <!-- Уютный чистый снегопад (26 GPU-элементов, 60 FPS, без чёрных точек) -->
   <div class="snowfall" aria-hidden="true">
-    <span class="sf-flake" style="--x:3%;--s:13px;--o:0.9;--d:9.4s;--dl:-1.2s;--sway:18px">❄</span>
-    <span class="sf-dust" style="--x:6%;--s:5px;--o:0.65;--d:13.5s;--dl:-5.8s;--sway:-10px"></span>
-    <span class="sf-dot" style="--x:9%;--s:8px;--o:0.86;--d:8.8s;--dl:-3.1s;--sway:15px"></span>
-    <span class="sf-flake" style="--x:12%;--s:11px;--o:0.84;--d:11.6s;--dl:-7.4s;--sway:-17px">❄</span>
-    <span class="sf-dust" style="--x:15%;--s:5px;--o:0.62;--d:14.2s;--dl:-2.0s;--sway:12px"></span>
-    <span class="sf-dot" style="--x:18%;--s:9px;--o:0.88;--d:9.0s;--dl:-6.3s;--sway:-15px"></span>
-    <span class="sf-flake" style="--x:21%;--s:14px;--o:0.92;--d:8.5s;--dl:-0.8s;--sway:19px">❄</span>
-    <span class="sf-dust" style="--x:24%;--s:6px;--o:0.68;--d:12.8s;--dl:-9.1s;--sway:-11px"></span>
-    <span class="sf-dot" style="--x:27%;--s:7px;--o:0.82;--d:10.4s;--dl:-4.0s;--sway:14px"></span>
-    <span class="sf-flake" style="--x:30%;--s:10px;--o:0.8;--d:12.0s;--dl:-7.8s;--sway:-16px">❄</span>
-    <span class="sf-dust" style="--x:33%;--s:5px;--o:0.6;--d:14.6s;--dl:-2.6s;--sway:10px"></span>
-    <span class="sf-dot" style="--x:36%;--s:8px;--o:0.85;--d:9.2s;--dl:-5.5s;--sway:-14px"></span>
-    <span class="sf-flake" style="--x:39%;--s:12px;--o:0.88;--d:10.2s;--dl:-1.5s;--sway:17px">❄</span>
-    <span class="sf-dust" style="--x:42%;--s:6px;--o:0.66;--d:13.2s;--dl:-8.4s;--sway:-12px"></span>
-    <span class="sf-dot" style="--x:45%;--s:9px;--o:0.9;--d:8.6s;--dl:-3.7s;--sway:16px"></span>
-    <span class="sf-flake" style="--x:48%;--s:11px;--o:0.82;--d:11.4s;--dl:-6.9s;--sway:-18px">❄</span>
-    <span class="sf-dust" style="--x:51%;--s:5px;--o:0.64;--d:13.8s;--dl:-0.9s;--sway:11px"></span>
-    <span class="sf-dot" style="--x:54%;--s:7px;--o:0.84;--d:9.8s;--dl:-5.0s;--sway:-14px"></span>
-    <span class="sf-flake" style="--x:57%;--s:14px;--o:0.92;--d:8.4s;--dl:-2.4s;--sway:20px">❄</span>
-    <span class="sf-dust" style="--x:60%;--s:6px;--o:0.65;--d:13.0s;--dl:-9.6s;--sway:-12px"></span>
-    <span class="sf-dot" style="--x:63%;--s:8px;--o:0.86;--d:9.5s;--dl:-4.3s;--sway:15px"></span>
-    <span class="sf-flake" style="--x:66%;--s:10px;--o:0.8;--d:11.8s;--dl:-7.1s;--sway:-16px">❄</span>
-    <span class="sf-dust" style="--x:69%;--s:5px;--o:0.62;--d:14.4s;--dl:-1.7s;--sway:12px"></span>
-    <span class="sf-dot" style="--x:72%;--s:9px;--o:0.88;--d:8.9s;--dl:-6.0s;--sway:-15px"></span>
-    <span class="sf-flake" style="--x:75%;--s:13px;--o:0.9;--d:9.3s;--dl:-3.2s;--sway:18px">❄</span>
-    <span class="sf-dust" style="--x:78%;--s:6px;--o:0.68;--d:12.6s;--dl:-8.8s;--sway:-10px"></span>
-    <span class="sf-dot" style="--x:81%;--s:7px;--o:0.82;--d:10.6s;--dl:-0.5s;--sway:14px"></span>
-    <span class="sf-flake" style="--x:84%;--s:12px;--o:0.86;--d:10.0s;--dl:-5.2s;--sway:-17px">❄</span>
-    <span class="sf-dust" style="--x:87%;--s:5px;--o:0.64;--d:14.0s;--dl:-2.9s;--sway:11px"></span>
-    <span class="sf-dot" style="--x:90%;--s:8px;--o:0.86;--d:9.1s;--dl:-7.5s;--sway:-15px"></span>
-    <span class="sf-flake" style="--x:93%;--s:11px;--o:0.84;--d:11.2s;--dl:-4.6s;--sway:16px">❄</span>
-    <span class="sf-dust" style="--x:96%;--s:6px;--o:0.66;--d:13.4s;--dl:-9.0s;--sway:-12px"></span>
-    <span class="sf-dot" style="--x:14%;--s:7px;--o:0.8;--d:10.8s;--dl:-6.4s;--sway:13px"></span>
-    <span class="sf-flake" style="--x:46%;--s:10px;--o:0.82;--d:11.9s;--dl:-3.5s;--sway:-15px">❄</span>
-    <span class="sf-dot" style="--x:76%;--s:8px;--o:0.85;--d:9.7s;--dl:-8.1s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:4%;--s:13px;--o:0.9;--d:9.6s;--dl:-1.2s;--sway:16px">❄</span>
+    <span class="sf-dust" style="--x:8%;--s:5px;--o:0.68;--d:13.6s;--dl:-5.8s;--sway:-10px"></span>
+    <span class="sf-dot" style="--x:12%;--s:8px;--o:0.86;--d:9.0s;--dl:-3.1s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:16%;--s:11px;--o:0.84;--d:11.8s;--dl:-7.4s;--sway:-16px">❄</span>
+    <span class="sf-dot" style="--x:20%;--s:7px;--o:0.84;--d:9.8s;--dl:-6.3s;--sway:-14px"></span>
+    <span class="sf-flake" style="--x:24%;--s:14px;--o:0.92;--d:8.8s;--dl:-0.8s;--sway:18px">❄</span>
+    <span class="sf-dust" style="--x:28%;--s:5px;--o:0.65;--d:13.0s;--dl:-9.1s;--sway:-11px"></span>
+    <span class="sf-dot" style="--x:32%;--s:7px;--o:0.82;--d:10.4s;--dl:-4.0s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:36%;--s:10px;--o:0.8;--d:12.2s;--dl:-7.8s;--sway:-15px">❄</span>
+    <span class="sf-dot" style="--x:40%;--s:8px;--o:0.85;--d:9.4s;--dl:-5.5s;--sway:-13px"></span>
+    <span class="sf-flake" style="--x:44%;--s:12px;--o:0.88;--d:10.2s;--dl:-1.5s;--sway:16px">❄</span>
+    <span class="sf-dust" style="--x:48%;--s:6px;--o:0.66;--d:13.4s;--dl:-8.4s;--sway:-12px"></span>
+    <span class="sf-dot" style="--x:52%;--s:8px;--o:0.88;--d:8.8s;--dl:-3.7s;--sway:15px"></span>
+    <span class="sf-flake" style="--x:56%;--s:13px;--o:0.9;--d:8.6s;--dl:-2.4s;--sway:18px">❄</span>
+    <span class="sf-dust" style="--x:60%;--s:5px;--o:0.64;--d:13.2s;--dl:-9.6s;--sway:-12px"></span>
+    <span class="sf-dot" style="--x:64%;--s:8px;--o:0.86;--d:9.6s;--dl:-4.3s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:68%;--s:10px;--o:0.8;--d:11.8s;--dl:-7.1s;--sway:-15px">❄</span>
+    <span class="sf-dot" style="--x:72%;--s:8px;--o:0.88;--d:9.0s;--dl:-6.0s;--sway:-14px"></span>
+    <span class="sf-flake" style="--x:76%;--s:13px;--o:0.9;--d:9.4s;--dl:-3.2s;--sway:17px">❄</span>
+    <span class="sf-dust" style="--x:80%;--s:6px;--o:0.68;--d:12.8s;--dl:-8.8s;--sway:-10px"></span>
+    <span class="sf-dot" style="--x:84%;--s:7px;--o:0.82;--d:10.6s;--dl:-0.5s;--sway:13px"></span>
+    <span class="sf-flake" style="--x:88%;--s:12px;--o:0.86;--d:10.0s;--dl:-5.2s;--sway:-16px">❄</span>
+    <span class="sf-dot" style="--x:92%;--s:8px;--o:0.86;--d:9.2s;--dl:-7.5s;--sway:-14px"></span>
+    <span class="sf-flake" style="--x:95%;--s:11px;--o:0.84;--d:11.4s;--dl:-4.6s;--sway:15px">❄</span>
+    <span class="sf-dust" style="--x:15%;--s:5px;--o:0.62;--d:14.2s;--dl:-2.0s;--sway:11px"></span>
+    <span class="sf-dust" style="--x:50%;--s:5px;--o:0.62;--d:14.0s;--dl:-0.9s;--sway:10px"></span>
   </div>
 
   <!-- Полупрозрачный океанический пейзаж, хищник и новогодняя ёлка с подарком в углу -->
@@ -2427,7 +2487,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="toast" id="toast">Готово</div>
 
   <div class="app-shell">
-    <!-- PANORAMIC WINTER HEADER: СЕВЕРНЫЙ ОКЕАН × НОВЫЙ ГОД 2027 -->
+    <!-- PANORAMIC WINTER HEADER: COZY WINTER OCEAN -->
     <header class="topbar">
       <!-- Изогнутая новогодняя гирлянда с 12 светящимися лампочками -->
       <svg class="ny-garland" viewBox="0 0 500 24" preserveAspectRatio="none" fill="none" aria-hidden="true">
@@ -2476,13 +2536,21 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <circle cx="242" cy="11" r="1.2" fill="#BAE6FD" fill-opacity="0.8"/>
         <circle cx="332" cy="15" r="1" fill="#FFFFFF" fill-opacity="0.7"/>
         <circle cx="422" cy="12" r="1.1" fill="#FFD166" fill-opacity="0.75"/>
-        <!-- Заснеженный дальний берег и силуэты елей -->
-        <path d="M190 54 Q260 44 340 50 T500 46 L500 58 L190 58 Z" fill="#0B2A40" fill-opacity="0.7"/>
-        <path d="M210 51 L216 37 L222 51 Z M224 52 L231 35 L238 52 Z M448 49 L455 34 L462 49 Z M464 50 L472 32 L480 50 Z" fill="#0E3B43" fill-opacity="0.82"/>
-        <path d="M213 44 L216 37 L219 44 Z M228 43 L231 35 L234 43 Z M452 41 L455 34 L458 41 Z M469 40 L472 32 L475 40 Z" fill="#E0F2FE" fill-opacity="0.78"/>
-        <!-- Мягкие океанские волны внизу -->
-        <path d="M0 54 Q70 48 140 54 T280 52 T420 55 T500 51 L500 96 L0 96 Z" fill="#04192A" fill-opacity="0.88"/>
-        <path d="M0 58 Q75 53 150 58 T300 57 T450 59 T500 56" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="1.1"/>
+        <!-- Заснеженный дальний берег, силуэты елей и уютный домик/маяк с тёплым светом -->
+        <path d="M190 54 Q260 44 340 50 T500 46 L500 58 L190 58 Z" fill="#0B2A40" fill-opacity="0.75"/>
+        <path d="M210 51 L216 37 L222 51 Z M224 52 L231 35 L238 52 Z M448 49 L455 34 L462 49 Z M464 50 L472 32 L480 50 Z" fill="#0E3B43" fill-opacity="0.86"/>
+        <path d="M213 44 L216 37 L219 44 Z M228 43 L231 35 L234 43 Z M452 41 L455 34 L458 41 Z M469 40 L472 32 L475 40 Z" fill="#E0F2FE" fill-opacity="0.8"/>
+        <rect x="424" y="42" width="15" height="9" rx="1" fill="#0A2133"/>
+        <polygon points="422,42 431.5,36 441,42" fill="#E0F2FE" fill-opacity="0.86"/>
+        <rect x="427" y="45" width="3.5" height="3.5" rx="0.5" fill="#FFD166"/>
+        <rect x="433" y="45" width="3.5" height="3.5" rx="0.5" fill="#FDE68A"/>
+        <circle cx="431.5" cy="46.5" r="8" fill="#FFD166" fill-opacity="0.16"/>
+        <!-- Мягкие океанские волны и тёплые отблески гирлянды на воде -->
+        <path d="M0 54 Q70 48 140 54 T280 52 T420 55 T500 51 L500 96 L0 96 Z" fill="#04192A" fill-opacity="0.9"/>
+        <path d="M0 58 Q75 53 150 58 T300 57 T450 59 T500 56" stroke="#38BDF8" stroke-opacity="0.34" stroke-width="1.1"/>
+        <line x1="426" y1="62" x2="437" y2="62" stroke="#FFD166" stroke-opacity="0.45" stroke-width="1.3" stroke-linecap="round"/>
+        <line x1="428" y1="66" x2="435" y2="66" stroke="#FFD166" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+        <line x1="184" y1="63" x2="196" y2="63" stroke="#FFD166" stroke-opacity="0.22" stroke-width="1" stroke-linecap="round"/>
         <!-- Силуэт океанического хищника в глубине -->
         <path d="M276 74 C298 63, 326 58, 352 60 L366 45 C370 54, 375 60, 383 64 C398 66, 412 70, 424 75 C408 80, 392 81, 376 79 L386 88 C372 83, 362 80, 352 78 C326 79, 302 83, 282 91 L290 78 Z" fill="#020A12" fill-opacity="0.88" stroke="#38BDF8" stroke-opacity="0.3" stroke-width="0.9"/>
       </svg>
@@ -2508,9 +2576,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="topbar-actions">
-        <span class="ny-badge-2027" aria-label="Новый год 2027">
-          <span class="santa-hat-2">2<svg class="santa-hat-svg" viewBox="0 0 18 14" fill="none" aria-hidden="true"><path d="M2 11 C4 4 10 2 15 5 C12 6 11 8 11 11 Z" fill="#FF1736"/><rect x="1" y="10" width="11" height="2.6" rx="1.3" fill="#FFFFFF"/><circle cx="15.5" cy="5.5" r="2" fill="#FFFFFF"/></svg></span>027<span style="color:#FFD166;font-size:11px;margin-left:1px;">✦</span>
-        </span>
         <button class="icon-btn" id="btnRefresh" onclick="fetchData(true)" aria-label="Обновить данные">
           <span class="candy-loader" aria-hidden="true"></span>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
@@ -2564,8 +2629,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="bus-upcoming-row" id="busUpcomingHome"></div>
 
-        <div class="btn-row">
+        <div class="btn-row-3">
           <button class="btn" onclick="openSheet('sheetBuses')">Все рейсы</button>
+          <button class="btn" onclick="openBusEditor()">Редактировать</button>
           <button class="btn primary" id="btnSyncBusHome" onclick="requestBusSync()">Синхр. 2ГИС</button>
         </div>
       </div>
@@ -2632,7 +2698,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension-v1.6.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.6 (.zip)</a>
+        <a href="/extension-v1.7.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.7 (.zip)</a>
       </div>
     </section>
 
@@ -2785,7 +2851,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const BUS_STOP_OFFSET_MIN = 0;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v14";
+    const STORAGE_KEY = "ufa_widget_cache_v15";
 
     let appData = null;
     let dayMode = "auto";
@@ -3184,7 +3250,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!busSyncPending) return;
         busSyncPending = false;
         setBusSyncButtonsState(false);
-        showToast("Установите/обновите расширение v1.6.0");
+        showToast("Установите/обновите расширение v1.7.0");
       }, 28000);
     }
 
@@ -3729,11 +3795,11 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="url(#ocean)" stroke-width="14"/>
   <path d="M128 192 C192 152, 232 96, 276 58 C268 118, 286 156, 360 192 Z" fill="#00D4FF" fill-opacity="0.22" stroke="#00D4FF" stroke-width="8" stroke-linejoin="round"/>
   <text x="256" y="330" text-anchor="middle" fill="#EEF9FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="148" font-weight="900" letter-spacing="-4">165</text>
-  <text x="256" y="408" text-anchor="middle" fill="#00D4FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="40" font-weight="900" letter-spacing="4">OCEAN 2027</text>
+  <text x="256" y="408" text-anchor="middle" fill="#00D4FF" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif" font-size="38" font-weight="900" letter-spacing="4">WINTER OCEAN</text>
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v14";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v15";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3757,7 +3823,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip" || url.pathname === "/extension-v1.6.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip" || url.pathname === "/extension-v1.6.zip" || url.pathname === "/extension-v1.7.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3884,6 +3950,10 @@ async def handle_api_bus_sync(request: web.Request) -> web.Response:
     if not isinstance(raw_we, list):
         raw_we = raw_wd
 
+    src_name = str(body.get("source") or "client_sync") if isinstance(body, dict) else "client_sync"
+    if src_name not in ("client_sync", "2gis_extension", "manual_edit"):
+        src_name = "client_sync"
+
     wd = _normalize_hhmm_list(raw_wd, offset_min=0)
     we = _normalize_hhmm_list(raw_we, offset_min=0) or wd
     if len(wd) < 4:
@@ -3893,9 +3963,22 @@ async def handle_api_bus_sync(request: web.Request) -> web.Response:
             headers=CORS_HEADERS,
         )
 
-    src_name = str(body.get("source") or "client_sync") if isinstance(body, dict) else "client_sync"
-    if src_name not in ("client_sync", "2gis_extension", "manual_edit"):
-        src_name = "client_sync"
+    if src_name != "manual_edit" and not _is_valid_bus_schedule(wd):
+        logger.warning(
+            "[BUS-165] Отклонена неполная синхронизация (source=%s, count=%d): %s",
+            src_name,
+            len(wd),
+            wd[:10],
+        )
+        return web.json_response(
+            {
+                "ok": False,
+                "partial": True,
+                "error": "В 2ГИС показаны только ближайшие рейсы, полный график сохранён",
+            },
+            status=422,
+            headers=CORS_HEADERS,
+        )
 
     dt = now_ufa()
     bus_state = {
@@ -3936,7 +4019,7 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="extension-v1.6.zip"',
+            "Content-Disposition": 'attachment; filename="extension-v1.7.zip"',
             "Cache-Control": "no-store, no-cache",
         },
     )
@@ -3977,7 +4060,7 @@ async def handle_webhook_update(request: web.Request) -> web.Response:
 
 async def handle_manifest(request: web.Request) -> web.Response:
     manifest = {
-        "name": "Уфа 165 • Deep Ocean 2027",
+        "name": "Уфа 165 • Cozy Winter Ocean",
         "short_name": "Уфа 165",
         "start_url": f"/{SECRET_SLUG}",
         "scope": "/",
@@ -4019,10 +4102,11 @@ async def handle_sw(request: web.Request) -> web.Response:
 
 
 async def on_startup(app: web.Application) -> None:
+    _cleanup_broken_bus_files()
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v14 (DEEP OCEAN × WINTER 2027 + EXTENSION v1.6.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v15 (COZY WINTER OCEAN + EXTENSION v1.7.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -4044,6 +4128,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.7.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.6.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.5.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.4.zip", handle_extension_zip)

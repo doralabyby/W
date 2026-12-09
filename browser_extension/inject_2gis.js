@@ -5,71 +5,85 @@
   const MSG_SOURCE = "ufa165_2gis_hook";
   const BUS_ROUTE_165_ID = "2393143076755373";
   const BUS_DIR_165_YAKUTOVA_ID = "2393684141751580";
-  const HHMM_RE = /\b([01]?\d|2[0-3]):([0-5]\d)\b/g;
+  const SCHEDULE_KEYS = ["schedule", "schedules", "departures", "timetable", "times", "precise_schedule"];
   const WEEKDAY_KWS = ["будн", "пн-пт", "пн–пт", "рабоч", "weekday", "workday", "mon"];
   const WEEKEND_KWS = ["выходн", "сб-вс", "сб–вс", "суббот", "воскрес", "weekend", "sat", "sun"];
-  // На остановке go.2gis.com/OVtvJ маршрут 165 подписан «Якутова»
   const FORWARD_KWS = ["якутов", "дорогин", "иглин", "шакш"];
 
-  function normalizeTimes(rawList) {
+  function normalizeExactTimes(rawList) {
     const set = new Set();
     for (const item of rawList || []) {
-      const m = String(item || "").match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+      const m = String(item || "").match(/^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/);
       if (!m) continue;
       const tot = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
-      if (tot >= 300 && tot <= 1435) set.add(tot);
+      if (tot >= 360 && tot <= 1410) set.add(tot);
     }
     return Array.from(set)
       .sort((a, b) => a - b)
       .map((t) => `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`);
   }
 
-  function collectTimesFromNode(root) {
+  // Извлекаем время СТРОГО из структурированных полей расписания (schedule / departures / timetable), а НЕ по всему JSON!
+  function collectStructuredTimes(root) {
     const wd = [];
     const we = [];
     const gen = [];
     const seen = new WeakSet();
 
-    function walk(node, bucket, depth) {
-      if (depth > 14 || node == null) return;
-      if (typeof node === "string") {
-        const matches = node.match(HHMM_RE);
-        if (matches && matches.length) {
-          if (bucket === "weekday") wd.push(...matches);
-          else if (bucket === "weekend") we.push(...matches);
-          else gen.push(...matches);
+    function extractValues(val, bucket, depth) {
+      if (depth > 8 || val == null) return;
+      if (typeof val === "string") {
+        if (/^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/.test(val)) {
+          if (bucket === "weekday") wd.push(val.trim());
+          else if (bucket === "weekend") we.push(val.trim());
+          else gen.push(val.trim());
         }
         return;
       }
-      if (typeof node !== "object") return;
-      if (seen.has(node)) return;
-      seen.add(node);
-
-      if (Array.isArray(node)) {
-        for (let i = 0; i < node.length; i++) walk(node[i], bucket, depth + 1);
+      if (typeof val !== "object" || seen.has(val)) return;
+      seen.add(val);
+      if (Array.isArray(val)) {
+        for (const el of val) extractValues(el, bucket, depth + 1);
         return;
       }
-
-      let localBucket = bucket;
-      const meta = [node.title, node.name, node.label, node.day_type, node.type, node.comment]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      if (WEEKEND_KWS.some((k) => meta.includes(k))) localBucket = "weekend";
-      else if (WEEKDAY_KWS.some((k) => meta.includes(k))) localBucket = "weekday";
-
-      for (const [k, v] of Object.entries(node)) {
+      let b = bucket;
+      const meta = [val.title, val.name, val.label, val.day_type, val.type].filter(Boolean).join(" ").toLowerCase();
+      if (WEEKEND_KWS.some((k) => meta.includes(k))) b = "weekend";
+      else if (WEEKDAY_KWS.some((k) => meta.includes(k))) b = "weekday";
+      for (const [k, v] of Object.entries(val)) {
         const kl = k.toLowerCase();
-        if (kl === "updated_at" || kl === "timestamp" || kl === "created_at" || kl === "current_time") continue;
-        let childBucket = localBucket;
-        if (WEEKEND_KWS.some((w) => kl.includes(w))) childBucket = "weekend";
-        else if (WEEKDAY_KWS.some((w) => kl.includes(w))) childBucket = "weekday";
-        walk(v, childBucket, depth + 1);
+        if (kl === "time" || kl === "departure_time" || kl === "start_time" || SCHEDULE_KEYS.includes(kl) || Array.isArray(v)) {
+          let cb = b;
+          if (WEEKEND_KWS.some((w) => kl.includes(w))) cb = "weekend";
+          else if (WEEKDAY_KWS.some((w) => kl.includes(w))) cb = "weekday";
+          extractValues(v, cb, depth + 1);
+        }
       }
     }
 
-    walk(root, "generic", 0);
-    return { wd: normalizeTimes(wd), we: normalizeTimes(we), gen: normalizeTimes(gen) };
+    function walkForScheduleKeys(node, depth) {
+      if (depth > 10 || !node || typeof node !== "object" || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (const el of node) walkForScheduleKeys(el, depth + 1);
+        return;
+      }
+      for (const [k, v] of Object.entries(node)) {
+        const kl = k.toLowerCase();
+        if (SCHEDULE_KEYS.includes(kl)) {
+          extractValues(v, "generic", 0);
+        } else if (v && typeof v === "object") {
+          walkForScheduleKeys(v, depth + 1);
+        }
+      }
+    }
+
+    walkForScheduleKeys(root, 0);
+    return {
+      wd: normalizeExactTimes(wd),
+      we: normalizeExactTimes(we),
+      gen: normalizeExactTimes(gen)
+    };
   }
 
   function isReverseToMarket(destText) {
@@ -80,19 +94,16 @@
     return false;
   }
 
-  function findRoute165Schedule(obj, urlHint = "") {
+  function findRoute165StructuredSchedule(obj, urlHint = "") {
     const candidates = [];
     const seen = new WeakSet();
-    const urlHasRoute165 =
-      urlHint.includes(BUS_ROUTE_165_ID) || urlHint.includes(BUS_DIR_165_YAKUTOVA_ID);
+    const urlIs165 = urlHint.includes(BUS_ROUTE_165_ID) || urlHint.includes(BUS_DIR_165_YAKUTOVA_ID);
 
     function search(node, depth) {
-      if (depth > 14 || !node || typeof node !== "object") return;
-      if (seen.has(node)) return;
+      if (depth > 12 || !node || typeof node !== "object" || seen.has(node)) return;
       seen.add(node);
-
       if (Array.isArray(node)) {
-        for (let i = 0; i < node.length; i++) search(node[i], depth + 1);
+        for (const el of node) search(el, depth + 1);
         return;
       }
 
@@ -109,17 +120,14 @@
       if (is165) {
         const destStr = [node.direction, node.to_name, node.destination, node.title].filter(Boolean).join(" ");
         if (!isReverseToMarket(destStr)) {
-          const { wd, we, gen } = collectTimesFromNode(node);
+          const { wd, we, gen } = collectStructuredTimes(node);
           const finalWd = wd.length >= 4 ? wd : gen;
           const finalWe = we.length >= 4 ? we : (gen.length >= 4 ? gen : finalWd);
           if (finalWd.length >= 4 && finalWd.length <= 65) {
             let score = finalWd.length;
-            try {
-              const s = JSON.stringify(node).toLowerCase();
-              if (s.includes("якутов") || s.includes(BUS_DIR_165_YAKUTOVA_ID)) score += 60;
-              if (FORWARD_KWS.some((k) => s.includes(k))) score += 25;
-              if (s.includes("детская библиотека")) score += 15;
-            } catch (e) {}
+            const s = destStr.toLowerCase();
+            if (s.includes("якутов") || idStr === BUS_DIR_165_YAKUTOVA_ID) score += 60;
+            if (FORWARD_KWS.some((k) => s.includes(k))) score += 25;
             candidates.push({ score, weekdays: finalWd, weekends: finalWe });
           }
         }
@@ -136,9 +144,8 @@
       return { weekdays: candidates[0].weekdays, weekends: candidates[0].weekends };
     }
 
-    // Если сам XHR-запрос был адресован строго на route_id/direction_id маршрута 165
-    if (urlHasRoute165) {
-      const { wd, we, gen } = collectTimesFromNode(obj);
+    if (urlIs165) {
+      const { wd, we, gen } = collectStructuredTimes(obj);
       const finalWd = wd.length >= 4 ? wd : gen;
       const finalWe = we.length >= 4 ? we : (gen.length >= 4 ? gen : finalWd);
       if (finalWd.length >= 4 && finalWd.length <= 65) {
@@ -148,49 +155,30 @@
     return null;
   }
 
-  function emitSchedule(res, via) {
-    if (!res || !res.weekdays || res.weekdays.length < 4) return;
-    window.postMessage(
-      {
-        source: MSG_SOURCE,
-        via,
-        weekdays: res.weekdays,
-        weekends: res.weekends && res.weekends.length >= 4 ? res.weekends : res.weekdays
-      },
-      "*"
-    );
-  }
-
-  function inspectTextPayload(text, via, urlHint = "") {
+  function inspectApiPayload(text, via, urlHint = "") {
     if (!text || text.length > 4_000_000) return;
-    const relevant =
-      text.includes("165") ||
-      text.includes(BUS_ROUTE_165_ID) ||
-      text.includes(BUS_DIR_165_YAKUTOVA_ID) ||
+    // Перехватываем только XHR/fetch ответы расписания/транспорта 2ГИС (НЕ случайный initialState)
+    const isTransportApi =
+      /schedule|timetable|departure|transport|route|platform|station/i.test(urlHint) ||
       urlHint.includes(BUS_ROUTE_165_ID) ||
       urlHint.includes(BUS_DIR_165_YAKUTOVA_ID);
-    if (!relevant) return;
+    if (!isTransportApi) return;
+
     try {
       const json = JSON.parse(text);
-      const found = findRoute165Schedule(json, urlHint);
-      if (found) emitSchedule(found, via);
+      const found = findRoute165StructuredSchedule(json, urlHint);
+      if (found && found.weekdays.length >= 4) {
+        window.postMessage(
+          {
+            source: MSG_SOURCE,
+            via,
+            weekdays: found.weekdays,
+            weekends: found.weekends && found.weekends.length >= 4 ? found.weekends : found.weekdays
+          },
+          "*"
+        );
+      }
     } catch (e) {}
-  }
-
-  function checkInitialStates() {
-    for (const key of ["__INITIAL_STATE__", "initialState"]) {
-      try {
-        const st = window[key];
-        if (st && typeof st === "object") {
-          const found = findRoute165Schedule(st);
-          if (found) {
-            emitSchedule(found, `window.${key}`);
-            return true;
-          }
-        }
-      } catch (e) {}
-    }
-    return false;
   }
 
   const origFetch = window.fetch;
@@ -201,8 +189,7 @@
       if (/2gis\.(ru|com)/i.test(url) || url.startsWith("/")) {
         p.then((resp) => {
           try {
-            const clone = resp.clone();
-            clone.text().then((txt) => inspectTextPayload(txt, "fetch", url)).catch(() => {});
+            resp.clone().text().then((txt) => inspectApiPayload(txt, "fetch", url)).catch(() => {});
           } catch (e) {}
         }).catch(() => {});
       }
@@ -223,7 +210,7 @@
         try {
           if (/2gis\.(ru|com)/i.test(this.__ufaUrl) || this.__ufaUrl.startsWith("/")) {
             if (typeof this.responseText === "string") {
-              inspectTextPayload(this.responseText, "xhr", this.__ufaUrl);
+              inspectApiPayload(this.responseText, "xhr", this.__ufaUrl);
             }
           }
         } catch (e) {}
@@ -231,11 +218,4 @@
       return origSend.apply(this, args);
     };
   }
-
-  let checks = 0;
-  const tid = setInterval(() => {
-    checks += 1;
-    if (checkInitialStates() || checks >= 20) clearInterval(tid);
-  }, 400);
-  checkInitialStates();
 })();
