@@ -281,7 +281,7 @@ async function fetchBus165InBackground() {
     }
   }
 
-  throw new Error("Не удалось загрузить расписание №165 (проверьте интернет/VPN)");
+  throw new Error("2ГИС/Bustime недоступны (отключите VPN для 2ГИС)");
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

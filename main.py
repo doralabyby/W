@@ -2256,7 +2256,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение для синхронизации (.zip)</a>
+        <a href="/extension-v1.2.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.2 (.zip)</a>
       </div>
     </section>
 
@@ -3282,7 +3282,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3461,8 +3461,8 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="ufa165_extension.zip"',
-            "Cache-Control": "no-cache",
+            "Content-Disposition": 'attachment; filename="extension-v1.2.zip"',
+            "Cache-Control": "no-store, no-cache",
         },
     )
 
@@ -3569,6 +3569,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.2.zip", handle_extension_zip)
     app.router.add_get("/extension.zip", handle_extension_zip)
     app.router.add_get("/webhook/update", handle_webhook_update)
     app.router.add_post("/webhook/update", handle_webhook_update)
