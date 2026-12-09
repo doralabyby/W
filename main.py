@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+import io
 import json
 import logging
 import os
@@ -8,6 +9,7 @@ import re
 import secrets
 import sys
 from typing import Any
+import zipfile
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -79,20 +81,21 @@ BUS_165_2GIS_SEARCH_URL = (
 )
 BUS_165_2GIS_ROUTE_URL = "https://2gis.ru/ufa/route/2393143076755373"
 BUS_STOP_OFFSET_MIN = 3  # смещение от конечной «Колхозный рынок» до ост. «Детская библиотека»
-BUS_CACHE_TTL = 6 * 3600  # автообновление расписания автобуса раз в 6 часов
+BUS_CACHE_TTL = 24 * 3600  # кэш расписания автобуса на 24 часа для снижения CPU
+BUS_MAX_RESPONSE_BYTES = 250 * 1024  # жёсткий лимит чтения HTML (250 КБ)
 TRANSPORT_PROXY = os.getenv("TRANSPORT_PROXY", "").strip() or None
 
-# Карта «Алга» (номер из ENV, без сетевых запросов)
+# Карта «Алга» (номер из ENV, никаких серверных HTTP-запросов к alga-card.ru)
 ALGA_CARD_NUMBER = os.getenv("ALGA_CARD_NUMBER", "").strip()
 ALGA_CARD_MASK = (
     f"•••• {ALGA_CARD_NUMBER[-4:]}" if len(ALGA_CARD_NUMBER) >= 4 else "•••• ----"
 )
 ALGA_SITE_URL = "https://alga-card.ru"
 
-# Автообновление из GitHub
+# Автообновление из GitHub (по умолчанию 300 сек / 5 мин для экономии CPU)
 GIT_REMOTE = os.getenv("GIT_REMOTE", "origin").strip() or "origin"
 GIT_BRANCH = os.getenv("GIT_BRANCH", "main").strip() or "main"
-AUTO_UPDATE_INTERVAL = max(15, int(os.getenv("AUTO_UPDATE_INTERVAL", "45")))
+AUTO_UPDATE_INTERVAL = max(30, int(os.getenv("AUTO_UPDATE_INTERVAL", "300")))
 UPDATE_WEBHOOK_KEY = os.getenv("UPDATE_WEBHOOK_KEY", "").strip()
 
 # Локальные файлы состояния (вне папки app/ при запуске через загрузчик)
@@ -100,6 +103,9 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR.parent if BOOTSTRAP_MODE else BASE_DIR
 CONFIG_FILE = DATA_DIR / "config.json"
 CACHE_FILE = DATA_DIR / "cache.json"
+ALGA_BALANCE_FILE = DATA_DIR / "alga_balance.json"
+BUS_CUSTOM_FILE = DATA_DIR / "bus_165_custom.json"
+EXTENSION_DIR = BASE_DIR / "browser_extension"
 
 ELJUR_TIMEOUT = aiohttp.ClientTimeout(total=15, connect=7)
 TRANSPORT_TIMEOUT = aiohttp.ClientTimeout(total=12, connect=6)
@@ -982,49 +988,38 @@ def _extract_schedule_from_2gis_state(
     return best_wd, best_we
 
 
+async def _read_limited_text(resp: aiohttp.ClientResponse, limit: int = BUS_MAX_RESPONSE_BYTES) -> str:
+    """Читает не более limit байт (250 КБ) для защиты CPU и памяти от многомегабайтных страниц."""
+    raw = await resp.content.read(limit)
+    return raw.decode("utf-8", errors="ignore")
+
+
 def _parse_portal_schedule_html(
     html: str, offset_min: int = BUS_STOP_OFFSET_MIN
 ) -> tuple[list[str], list[str]]:
-    """Парсит расписание маршрута №165 с открытых порталов (bustime.ru / ufatransport.ru)."""
-    soup = BeautifulSoup(html, "html.parser")
-    # Удаляем скрипты, стили и блок «Текущее время в населенном пункте»
-    for tag in soup(["script", "style", "noscript"]):
-        tag.decompose()
+    """Лёгкий regex-парсер (без BeautifulSoup4) для bustime.ru / ufatransport.ru в пределах 250 КБ."""
+    head_html = html[:BUS_MAX_RESPONSE_BYTES]
+    # Удаляем <script> и <style> лёгкой регуляркой, затем теги
+    cleaned = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", head_html, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", cleaned)
+    text = " ".join(text.split())
 
     weekdays_raw: list[str] = []
     weekends_raw: list[str] = []
     forward_generic: list[str] = []
     all_generic: list[str] = []
 
-    # Разбираем секции/таблицы/блоки, содержащие минимум 3 времени HH:MM
-    blocks = soup.find_all(["table", "section", "div", "ul", "p"])
-    visited_texts: set[str] = set()
-    for blk in blocks:
-        # Берём компактные листовые/средние контейнеры с расписанием
-        txt = blk.get_text(" ", strip=True)
-        if not txt or len(txt) > 3500 or txt in visited_texts:
+    # Разбиваем по крупным смысловым разделителям или скользящим окнам вокруг групп времени
+    chunks = re.split(r"(?=(?:будн|выходн|рабоч|пн[–-]пт|сб[–-]вс|колхозн|якутов|дорогино))", text, flags=re.I)
+    for chunk in chunks:
+        if len(chunk) > 3500:
+            chunk = chunk[:3500]
+        ctx = chunk[:260].lower()
+        if "текущее время" in ctx and len(BUS_HHMM_RE.findall(chunk)) <= 2:
             continue
-        if "текущее время" in txt.lower() and len(BUS_HHMM_RE.findall(txt)) <= 2:
-            continue
-        times = [f"{int(a):02d}:{b}" for a, b in BUS_HHMM_RE.findall(txt)]
+        times = [f"{int(a):02d}:{b}" for a, b in BUS_HHMM_RE.findall(chunk)]
         if len(times) < 3:
             continue
-        # Если внутри есть дочерние блоки, которые сами несут почти все те же времена, пропустим обёртку
-        child_has_same = False
-        for ch in blk.find_all(["table", "div", "ul"], recursive=False):
-            ch_times = BUS_HHMM_RE.findall(ch.get_text(" ", strip=True))
-            if len(ch_times) >= max(3, int(len(times) * 0.8)):
-                child_has_same = True
-                break
-        if child_has_same:
-            continue
-        visited_texts.add(txt)
-
-        # Смотрим контекст блока + ближайшего заголовка
-        prev_h = blk.find_previous(["h1", "h2", "h3", "h4", "strong", "b", "caption"])
-        ctx = (txt[:220] + " " + (prev_h.get_text(" ", strip=True) if prev_h else "")).lower()
-
-        # Проверяем, не обратное ли это направление (до Колхозного рынка)
         is_reverse = (
             ("до колхозн" in ctx or "в сторону колхозн" in ctx or "→ колхозн" in ctx)
             and not any(k in ctx for k in ("до якутов", "до дорогино", "до иглино", "→ якутов", "→ дорог", "→ иглин"))
@@ -1042,17 +1037,14 @@ def _parse_portal_schedule_html(
         else:
             all_generic.extend(times)
 
-    # Определяем, нужно ли сдвигать на +3 мин (если на портале указано время от конечной, а не от Детской библиотеки)
-    page_low = soup.get_text(" ", strip=True).lower()
-    effective_offset = 0 if "расписание остановки детская библиотека" in page_low else offset_min
-
+    effective_offset = 0 if "расписание остановки детская библиотека" in text.lower() else offset_min
     wd = _normalize_hhmm_list(weekdays_raw or forward_generic or all_generic, offset_min=effective_offset)
     we = _normalize_hhmm_list(weekends_raw or forward_generic or weekdays_raw or all_generic, offset_min=effective_offset)
     return wd, we
 
 
 async def _fetch_bus_from_2gis(session: aiohttp.ClientSession) -> tuple[list[str], list[str], str]:
-    """Источник 1: SSR JSON (initialState / __INITIAL_STATE__) со страницы 2ГИС Уфа."""
+    """Источник 1: лёгкий regex-разбор первых 250 КБ 2ГИС Уфа (без BeautifulSoup4)."""
     headers = {
         **DEFAULT_HEADERS,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -1061,7 +1053,6 @@ async def _fetch_bus_from_2gis(session: aiohttp.ClientSession) -> tuple[list[str
     targets = [
         (BUS_165_2GIS_STOP_URL, 0),
         (BUS_165_2GIS_SEARCH_URL, 0),
-        (BUS_165_2GIS_ROUTE_URL, BUS_STOP_OFFSET_MIN),
     ]
     for url, offset_min in targets:
         try:
@@ -1071,20 +1062,30 @@ async def _fetch_bus_from_2gis(session: aiohttp.ClientSession) -> tuple[list[str
                 if resp.status != 200:
                     logger.info("[BUS-165] 2ГИС %s вернул HTTP %s", url, resp.status)
                     continue
-                html = await resp.text(errors="ignore")
+                html = await _read_limited_text(resp, BUS_MAX_RESPONSE_BYTES)
                 state = _extract_2gis_initial_state(html)
                 if state:
                     wd, we = _extract_schedule_from_2gis_state(state, offset_min=offset_min)
                     if len(wd) >= 4:
-                        logger.info("[BUS-165] Получено из 2ГИС SSR: будни=%d, вых=%d", len(wd), len(we))
+                        logger.info("[BUS-165] Получено из 2ГИС SSR (<=250KB): будни=%d, вых=%d", len(wd), len(we))
                         return wd, we, "2gis"
+                # Лёгкий regex-фоллбэк по фрагменту вокруг "165" в первых 250 КБ
+                idx = html.find('"165"')
+                if idx != -1:
+                    frag = html[max(0, idx - 300):min(len(html), idx + 4500)]
+                    wd_re = _normalize_hhmm_list(
+                        [f"{int(a):02d}:{b}" for a, b in BUS_HHMM_RE.findall(frag)],
+                        offset_min=offset_min,
+                    )
+                    if len(wd_re) >= 4:
+                        return wd_re, wd_re, "2gis"
         except Exception as exc:
             logger.warning("[BUS-165] Ошибка запроса 2ГИС (%s): %s", url, exc)
     return [], [], ""
 
 
 async def _fetch_bus_from_portals(session: aiohttp.ClientSession) -> tuple[list[str], list[str], str]:
-    """Источник 2: открытые транспортные порталы Уфы (bustime.ru / ufatransport.ru)."""
+    """Источник 2: открытые транспортные порталы Уфы (<=250 КБ, regex без BS4)."""
     headers = {
         **DEFAULT_HEADERS,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -1093,7 +1094,6 @@ async def _fetch_bus_from_portals(session: aiohttp.ClientSession) -> tuple[list[
         ("bustime", "https://bustime.ru/ufa/bus-165/"),
         ("bustime", "https://ru.busti.me/ufa/bus-165/"),
         ("ufatransport", "https://ufatransport.ru/routes/165"),
-        ("ufatransport", "https://ufatransport.ru/bus/165"),
     ]
     for src_code, url in portal_urls:
         try:
@@ -1103,7 +1103,7 @@ async def _fetch_bus_from_portals(session: aiohttp.ClientSession) -> tuple[list[
                 if resp.status != 200:
                     logger.info("[BUS-165] Портал %s вернул HTTP %s", url, resp.status)
                     continue
-                html = await resp.text(errors="ignore")
+                html = await _read_limited_text(resp, BUS_MAX_RESPONSE_BYTES)
                 wd, we = _parse_portal_schedule_html(html, offset_min=BUS_STOP_OFFSET_MIN)
                 if len(wd) >= 4:
                     logger.info(
@@ -1122,7 +1122,33 @@ def _bus_source_label(source: str) -> str:
         "bustime": "Bustime (авто)",
         "ufatransport": "UfaTransport (авто)",
         "client_sync": "Синхронизация с телефона",
+        "2gis_extension": "Расширение 2ГИС",
     }.get(source, "Ожидание синхронизации")
+
+
+def load_alga_balance() -> dict[str, Any]:
+    data = load_json(ALGA_BALANCE_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "balance": str(data.get("balance") or "").strip(),
+        "updated_at": str(data.get("updated_at") or "").strip(),
+        "updated_date": str(data.get("updated_date") or "").strip(),
+        "updated_ts": float(data.get("updated_ts") or 0),
+    }
+
+
+def load_custom_bus_165() -> dict[str, Any] | None:
+    """Читает пользовательское расписание из bus_165_custom.json (наивысший приоритет)."""
+    data = load_json(BUS_CUSTOM_FILE, {})
+    if isinstance(data, dict) and data.get("weekdays"):
+        data.setdefault("station_id", BUS_165_STATION_ID)
+        data.setdefault("station_url", BUS_165_2GIS_STOP_URL)
+        data.setdefault("stop_name", "Детская библиотека")
+        data.setdefault("stop_address", "ул. Первомайская, Уфа")
+        data["needs_client_sync"] = False
+        return data
+    return None
 
 
 async def fetch_bus_165_live() -> dict[str, Any]:
@@ -1172,8 +1198,13 @@ def _default_empty_bus_state(error: str | None = None) -> dict[str, Any]:
 
 
 async def refresh_bus_165(cache: dict[str, Any], force: bool = False) -> dict[str, Any]:
-    """Возвращает актуальное расписание автобуса №165 с кэшированием на 6 часов в cache.json."""
+    """Приоритет: 1) bus_165_custom.json; 2) кэш 24ч; 3) парсер."""
     async with BUS_LOCK:
+        custom = load_custom_bus_165()
+        if custom is not None:
+            cache["bus_165"] = custom
+            return custom
+
         dt = now_ufa()
         existing = cache.get("bus_165")
         if isinstance(existing, dict):
@@ -1187,7 +1218,6 @@ async def refresh_bus_165(cache: dict[str, Any], force: bool = False) -> dict[st
         has_valid = bool(existing and existing.get("weekdays"))
         age = dt.timestamp() - float(existing.get("updated_ts") or 0) if existing else BUS_CACHE_TTL + 1
 
-        # Кэш валиден в течение 6 часов (при ручном force обновляем, если старше 5 минут или пустой)
         if has_valid and ((not force and age < BUS_CACHE_TTL) or (force and age < 300)):
             existing["needs_client_sync"] = False
             return existing
@@ -1232,12 +1262,16 @@ def _sanitize_cached_schedule(eljur_data: dict[str, Any]) -> dict[str, Any]:
     return eljur_data
 
 
-async def refresh_all_data(force: bool = False) -> dict[str, Any]:
+async def refresh_all_data(force: bool = False, skip_bus: bool = False) -> dict[str, Any]:
     async with REFRESH_LOCK:
         cache = load_json(CACHE_FILE, {})
         dt = now_ufa()
+        alga_data = load_alga_balance()
 
-        bus_165 = await refresh_bus_165(cache, force=force)
+        if skip_bus:
+            bus_165 = load_custom_bus_165() or cache.get("bus_165") or _default_empty_bus_state()
+        else:
+            bus_165 = await refresh_bus_165(cache, force=force)
 
         if not force and cache.get("updated_ts"):
             if (dt.timestamp() - float(cache["updated_ts"])) < 180:
@@ -1248,6 +1282,7 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
                 return {
                     "eljur": eljur_cached_data,
                     "bus_165": bus_165,
+                    "alga": alga_data,
                     "eljur_cached": bool(cache.get("eljur_error")),
                     "eljur_error": cache.get("eljur_error"),
                     "updated_at": cache.get("updated_at", dt.strftime("%H:%M:%S")),
@@ -1279,6 +1314,7 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
         return {
             "eljur": eljur_data,
             "bus_165": bus_165,
+            "alga": alga_data,
             "eljur_cached": eljur_cached,
             "eljur_error": eljur_error,
             "updated_at": updated_at,
@@ -1287,18 +1323,32 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
 
 
 async def background_updater() -> None:
+    """Ступенчатый старт (6с -> ЭлЖур, 15с -> Автобус №165), чтобы не перегружать CPU при запуске."""
+    try:
+        await asyncio.sleep(6)
+        await refresh_all_data(force=True, skip_bus=True)
+
+        await asyncio.sleep(9)
+        cache = load_json(CACHE_FILE, {})
+        await refresh_bus_165(cache, force=False)
+        save_json(CACHE_FILE, cache)
+    except asyncio.CancelledError:
+        return
+    except Exception as exc:
+        logger.error("Ошибка стартового фонового обновления: %s", exc)
+
     while True:
+        await asyncio.sleep(600)
         try:
-            await refresh_all_data(force=True)
+            await refresh_all_data(force=True, skip_bus=False)
         except asyncio.CancelledError:
             break
         except Exception as exc:
             logger.error("Ошибка фонового обновления: %s", exc)
-        await asyncio.sleep(600)
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v7 — CRIMSON APEX × SHARK TURBO 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v8 — LOW-CPU + EXTENSION SYNC)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -2155,17 +2205,22 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- Карта Алга (компактная, ровно 2 кнопки) -->
+      <!-- Карта Алга (баланс + 3 кнопки) -->
       <div class="card">
         <div class="alga-gills" aria-hidden="true"><span></span><span></span><span></span></div>
-        <div class="card-head" style="padding-right:34px;margin-bottom:10px;">
+        <div class="card-head" style="padding-right:34px;margin-bottom:8px;">
           <span class="card-label">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg>
             КАРТА «АЛГА» __ALGA_MASK__
           </span>
         </div>
-        <div class="btn-row">
-          <button class="btn primary" onclick="copyAlgaNumber()">Скопировать карту</button>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:12px;">
+          <div style="font-size:28px;font-weight:900;letter-spacing:-0.8px;color:#fff;font-variant-numeric:tabular-nums;" id="algaBalanceVal">— ₽</div>
+          <div style="font-size:12px;color:var(--muted);font-weight:600;" id="algaBalanceMeta">ожидает синхр.</div>
+        </div>
+        <div class="btn-row" style="grid-template-columns:1fr 1fr 1fr;">
+          <button class="btn" onclick="copyAlgaNumber()">Скопировать</button>
+          <a class="btn primary" href="https://alga-card.ru/balance/#autosync" target="_blank" rel="noopener">Обновить Алгу</a>
           <a class="btn" href="https://alga-card.ru" target="_blank" rel="noopener">Сайт Алга ↗</a>
         </div>
       </div>
@@ -2202,6 +2257,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
+      <div style="text-align:center;margin-top:8px;">
+        <a href="/extension.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение для синхронизации (.zip)</a>
+      </div>
     </section>
 
     <!-- TAB 2: ОЦЕНКИ -->
@@ -2273,9 +2331,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="bus-upcoming-row" id="busUpcomingTab"></div>
 
-        <a class="btn primary" style="width:100%" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">
-          Остановка «Детская библиотека» в 2ГИС ↗
-        </a>
+        <div class="btn-row">
+          <a class="btn primary" href="__BUS_2GIS_URL__#autosync" target="_blank" rel="noopener">Синхр. 2ГИС ⚡</a>
+          <a class="btn" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">Открыть в 2ГИС ↗</a>
+        </div>
       </div>
 
       <div class="card">
@@ -2327,7 +2386,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v7";
+    const STORAGE_KEY = "ufa_widget_cache_v8";
 
     let appData = null;
     let dayMode = "auto";
@@ -2482,7 +2541,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
           ? "Bustime"
           : busObj.source === "ufatransport"
             ? "UfaTransport"
-            : busObj.source === "client_sync"
+            : (busObj.source === "client_sync" || busObj.source === "2gis_extension")
               ? "Синхр."
               : "Авто";
       return { times, isWeekend, dayTypeLabel, srcShort, busObj };
@@ -3040,6 +3099,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (appData.bus_165 && (appData.bus_165.needs_client_sync || !(appData.bus_165.weekdays && appData.bus_165.weekdays.length))) {
         tryClientBusSync();
       }
+      const algaObj = appData.alga || {};
+      const algaValEl = document.getElementById("algaBalanceVal");
+      const algaMetaEl = document.getElementById("algaBalanceMeta");
+      if (algaValEl) algaValEl.textContent = algaObj.balance ? algaObj.balance : "— ₽";
+      if (algaMetaEl) algaMetaEl.textContent = algaObj.updated_at ? `обновлено в ${algaObj.updated_at}` : "ожидает синхр.";
       const updTime = appData.updated_at || "--:--:--";
       const updDate = appData.updated_date ? ` (${appData.updated_date})` : "";
       document.getElementById("footerUpdated").textContent = `Последнее обновление: ${updTime}${updDate}`;
@@ -3141,7 +3205,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v7";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v8";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3164,6 +3228,8 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
+
+  if (url.pathname === "/extension.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3242,14 +3308,46 @@ async def handle_api_data(request: web.Request) -> web.Response:
     return resp
 
 
-async def handle_api_bus_sync(request: web.Request) -> web.Response:
-    """Клиентский фоллбэк: принимает расписание №165 от телефона (РФ IP) и сохраняет в cache.json."""
-    if not _is_authorized(request):
-        return web.json_response({"ok": False, "error": "Forbidden"}, status=403)
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With",
+}
+
+
+async def handle_api_options(request: web.Request) -> web.Response:
+    return web.Response(status=204, headers=CORS_HEADERS)
+
+
+async def handle_api_alga_sync(request: web.Request) -> web.Response:
+    """Принимает {"balance": "..."} от браузерного расширения и сохраняет в alga_balance.json (вне app/)."""
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
+
+    raw_bal = str((body or {}).get("balance") or "").strip() if isinstance(body, dict) else ""
+    if not raw_bal or len(raw_bal) > 40:
+        return web.json_response({"ok": False, "error": "Поле balance обязательно"}, status=400, headers=CORS_HEADERS)
+
+    dt = now_ufa()
+    alga_state = {
+        "balance": raw_bal,
+        "updated_ts": dt.timestamp(),
+        "updated_at": dt.strftime("%H:%M"),
+        "updated_date": dt.strftime("%d.%m.%Y"),
+    }
+    save_json(ALGA_BALANCE_FILE, alga_state)
+    logger.info("[ALGA] Синхронизирован баланс: %s", raw_bal)
+    return web.json_response({"ok": True, "alga": alga_state}, headers=CORS_HEADERS)
+
+
+async def handle_api_bus_sync(request: web.Request) -> web.Response:
+    """Принимает расписание №165 от расширения/клиента и сохраняет в bus_165_custom.json (вне app/)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
 
     raw_wd = body.get("weekdays") if isinstance(body, dict) else None
     raw_we = body.get("weekends") if isinstance(body, dict) else None
@@ -3261,14 +3359,22 @@ async def handle_api_bus_sync(request: web.Request) -> web.Response:
     wd = _normalize_hhmm_list(raw_wd, offset_min=0)
     we = _normalize_hhmm_list(raw_we, offset_min=0) or wd
     if len(wd) < 4:
-        return web.json_response({"ok": False, "error": "Недостаточно валидных рейсов HH:MM"}, status=400)
+        return web.json_response(
+            {"ok": False, "error": "Недостаточно валидных рейсов HH:MM"},
+            status=400,
+            headers=CORS_HEADERS,
+        )
+
+    src_name = str(body.get("source") or "client_sync") if isinstance(body, dict) else "client_sync"
+    if src_name not in ("client_sync", "2gis_extension"):
+        src_name = "client_sync"
 
     dt = now_ufa()
     bus_state = {
         "weekdays": wd,
         "weekends": we,
-        "source": "client_sync",
-        "source_label": _bus_source_label("client_sync"),
+        "source": src_name,
+        "source_label": _bus_source_label(src_name),
         "updated_ts": dt.timestamp(),
         "updated_at": dt.strftime("%H:%M"),
         "updated_date": dt.strftime("%d.%m.%Y"),
@@ -3280,11 +3386,32 @@ async def handle_api_bus_sync(request: web.Request) -> web.Response:
         "error": None,
     }
     async with BUS_LOCK:
+        save_json(BUS_CUSTOM_FILE, bus_state)
         cache = load_json(CACHE_FILE, {})
         cache["bus_165"] = bus_state
         save_json(CACHE_FILE, cache)
-    logger.info("[BUS-165] Сохранено расписание от клиента: будни=%d, вых=%d", len(wd), len(we))
-    return web.json_response({"ok": True, "bus_165": bus_state})
+    logger.info("[BUS-165] Сохранено расписание в %s: будни=%d, вых=%d", BUS_CUSTOM_FILE.name, len(wd), len(we))
+    return web.json_response({"ok": True, "bus_165": bus_state}, headers=CORS_HEADERS)
+
+
+async def handle_extension_zip(request: web.Request) -> web.Response:
+    """На лету упаковывает browser_extension/ в ZIP-архив для скачивания в один клик."""
+    if not EXTENSION_DIR.is_dir():
+        return web.Response(text="Папка browser_extension не найдена", status=404)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(EXTENSION_DIR.rglob("*")):
+            if file_path.is_file():
+                rel = file_path.relative_to(EXTENSION_DIR)
+                zf.write(file_path, arcname=str(rel))
+    return web.Response(
+        body=buf.getvalue(),
+        content_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="ufa165_extension.zip"',
+            "Cache-Control": "no-cache",
+        },
+    )
 
 
 async def handle_webhook_update(request: web.Request) -> web.Response:
@@ -3367,7 +3494,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v7 (CRIMSON APEX × SHARK TURBO 60 FPS) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v8 (LOW-CPU + EXTENSION SYNC) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -3385,7 +3512,11 @@ def create_app() -> web.Application:
     app.router.add_get(f"/{SECRET_SLUG}", handle_app)
     app.router.add_get(f"/{SECRET_SLUG}/", handle_app)
     app.router.add_get("/api/data", handle_api_data)
+    app.router.add_options("/api/alga/sync", handle_api_options)
+    app.router.add_post("/api/alga/sync", handle_api_alga_sync)
+    app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension.zip", handle_extension_zip)
     app.router.add_get("/webhook/update", handle_webhook_update)
     app.router.add_post("/webhook/update", handle_webhook_update)
     app.router.add_get("/manifest.json", handle_manifest)
