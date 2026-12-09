@@ -63,16 +63,24 @@ ELJUR_LOGIN = os.getenv("ELJUR_LOGIN", "").strip()
 ELJUR_PASSWORD = os.getenv("ELJUR_PASSWORD", "").strip()
 ELJUR_STUDENT_ID = os.getenv("ELJUR_STUDENT_ID", "u.2489").strip()
 
-# Автобус №165 (Детская библиотека -> Дорогино, строго UTC+5)
-BUS_165_SCHEDULE = [
-    "07:33", "08:03", "08:28", "08:53", "09:18", "09:43",
-    "10:08", "10:38", "11:08", "11:38", "12:08", "12:38",
-    "13:08", "13:33", "14:03", "14:33", "15:03", "15:33",
-    "16:03", "16:33", "16:58", "17:18", "17:38", "17:58",
-    "18:18", "18:38", "18:58", "19:23", "19:48", "20:18",
-    "20:48", "21:23",
-]
-BUS_165_2GIS_URL = "https://2gis.ru/ufa/route/2393143076755373"
+# Автобус №165 (ост. «Детская библиотека», ул. Первомайская -> «Дорогино», UTC+5)
+BUS_165_STATION_ID = "2393323281055814"
+BUS_165_STOP_LAT = 54.8195
+BUS_165_STOP_LON = 56.0775
+BUS_165_2GIS_STOP_URL = (
+    f"https://2gis.ru/ufa/station/{BUS_165_STATION_ID}"
+    f"?m={BUS_165_STOP_LON}%2C{BUS_165_STOP_LAT}%2F17"
+)
+BUS_165_2GIS_SEARCH_URL = (
+    "https://2gis.ru/ufa/search/"
+    "%D0%94%D0%B5%D1%82%D1%81%D0%BA%D0%B0%D1%8F%20%D0%B1%D0%B8%D0%B1%D0%BB%D0%B8%D0%BE%D1%82%D0%B5%D0%BA%D0%B0"
+    "%20%D0%9F%D0%B5%D1%80%D0%B2%D0%BE%D0%BC%D0%B0%D0%B9%D1%81%D0%BA%D0%B0%D1%8F"
+    f"?m={BUS_165_STOP_LON}%2C{BUS_165_STOP_LAT}%2F17"
+)
+BUS_165_2GIS_ROUTE_URL = "https://2gis.ru/ufa/route/2393143076755373"
+BUS_STOP_OFFSET_MIN = 3  # смещение от конечной «Колхозный рынок» до ост. «Детская библиотека»
+BUS_CACHE_TTL = 6 * 3600  # автообновление расписания автобуса раз в 6 часов
+TRANSPORT_PROXY = os.getenv("TRANSPORT_PROXY", "").strip() or None
 
 # Карта «Алга» (номер из ENV, без сетевых запросов)
 ALGA_CARD_NUMBER = os.getenv("ALGA_CARD_NUMBER", "").strip()
@@ -94,6 +102,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 CACHE_FILE = DATA_DIR / "cache.json"
 
 ELJUR_TIMEOUT = aiohttp.ClientTimeout(total=15, connect=7)
+TRANSPORT_TIMEOUT = aiohttp.ClientTimeout(total=12, connect=6)
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -143,6 +152,7 @@ logging.basicConfig(
 logger = logging.getLogger("ufa_pwa")
 
 REFRESH_LOCK = asyncio.Lock()
+BUS_LOCK = asyncio.Lock()
 UPDATE_LOCK = asyncio.Lock()
 
 # ==============================================================================
@@ -788,6 +798,417 @@ async def fetch_eljur_data() -> dict[str, Any]:
 
 
 # ==============================================================================
+# ПАРСЕР РАСПИСАНИЯ АВТОБУСА №165 (2ГИС SSR -> BUSTIME / UFATRANSPORT -> CLIENT SYNC)
+# ==============================================================================
+
+BUS_HHMM_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+BUS_DIR_FORWARD_KWS = ("дорогин", "якутов", "иглин", "шакш")
+BUS_DIR_REVERSE_KWS = ("колхозн",)
+BUS_WEEKDAY_KWS = ("будн", "пн-пт", "пн–пт", "рабоч", "weekday", "workday", "mon-fri")
+BUS_WEEKEND_KWS = ("выходн", "сб-вс", "сб–вс", "суббот", "воскрес", "weekend", "sat-sun", "holiday")
+
+
+def _normalize_hhmm_list(raw_times: list[str], offset_min: int = 0) -> list[str]:
+    """Валидирует, сдвигает на offset_min (если задано), дедуплицирует и сортирует рейсы HH:MM."""
+    seen: set[int] = set()
+    for item in raw_times:
+        m = BUS_HHMM_RE.search(str(item or ""))
+        if not m:
+            continue
+        hh, mm = int(m.group(1)), int(m.group(2))
+        total = hh * 60 + mm + offset_min
+        if total < 0 or total >= 24 * 60:
+            total = total % (24 * 60)
+        # Отсекаем ночные артефакты (маршрут 165 работает примерно с 05:00 до 23:55)
+        if 300 <= total <= 1435:
+            seen.add(total)
+    return [f"{t // 60:02d}:{t % 60:02d}" for t in sorted(seen)]
+
+
+def _extract_2gis_initial_state(html: str) -> dict[str, Any] | None:
+    """Извлекает SSR JSON (initialState / window.__INITIAL_STATE__) со страницы 2ГИС."""
+    if not html:
+        return None
+    # Вариант 1: var initialState = JSON.parse("...");
+    m = re.search(r'''initialState\s*=\s*JSON\.parse\((['"])(.*?)\1\)\s*;''', html, re.S)
+    if m:
+        try:
+            raw_str = json.loads(f'"{m.group(2)}"') if m.group(1) == '"' else m.group(2)
+            parsed = json.loads(raw_str)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
+    # Вариант 2: window.__INITIAL_STATE__ = {...}; или var initialState = {...};
+    for marker in ("window.__INITIAL_STATE__", "var initialState", "initialState"):
+        idx = html.find(marker)
+        if idx == -1:
+            continue
+        eq_idx = html.find("=", idx)
+        if eq_idx == -1:
+            continue
+        brace_idx = html.find("{", eq_idx)
+        if brace_idx == -1 or brace_idx - eq_idx > 40:
+            continue
+        depth = 0
+        in_str = False
+        esc = False
+        end_idx = -1
+        for pos in range(brace_idx, min(len(html), brace_idx + 2_500_000)):
+            ch = html[pos]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_idx = pos + 1
+                        break
+        if end_idx != -1:
+            try:
+                parsed = json.loads(html[brace_idx:end_idx])
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    return None
+
+
+def _collect_times_from_obj(obj: Any) -> tuple[list[str], list[str], list[str]]:
+    """Рекурсивно собирает (weekdays, weekends, generic) времена HH:MM из узла 2ГИС."""
+    weekdays: list[str] = []
+    weekends: list[str] = []
+    generic: list[str] = []
+
+    def _walk(node: Any, bucket: str = "generic") -> None:
+        if isinstance(node, str):
+            found = [f"{int(a):02d}:{b}" for a, b in BUS_HHMM_RE.findall(node)]
+            if found:
+                if bucket == "weekday":
+                    weekdays.extend(found)
+                elif bucket == "weekend":
+                    weekends.extend(found)
+                else:
+                    generic.extend(found)
+            return
+        if isinstance(node, list):
+            for el in node:
+                _walk(el, bucket)
+            return
+        if isinstance(node, dict):
+            # Определяем, относится ли этот словарь к будням или выходным
+            local_bucket = bucket
+            meta_txt = " ".join(
+                str(node.get(k, ""))
+                for k in ("title", "name", "label", "days", "day_type", "type", "comment", "description")
+                if k in node
+            ).lower()
+            if any(k in meta_txt for k in BUS_WEEKEND_KWS):
+                local_bucket = "weekend"
+            elif any(k in meta_txt for k in BUS_WEEKDAY_KWS):
+                local_bucket = "weekday"
+            elif isinstance(node.get("days"), list):
+                days_set = {str(d).lower() for d in node["days"]}
+                if days_set & {"sat", "sun", "6", "7", "сб", "вс"} and not (days_set & {"mon", "tue", "wed", "1", "2", "3", "пн", "вт"}):
+                    local_bucket = "weekend"
+                elif days_set & {"mon", "tue", "wed", "1", "2", "3", "пн", "вт"} and not (days_set & {"sat", "sun", "6", "7", "сб", "вс"}):
+                    local_bucket = "weekday"
+
+            for k, v in node.items():
+                kl = str(k).lower()
+                child_bucket = local_bucket
+                if any(w in kl for w in BUS_WEEKEND_KWS):
+                    child_bucket = "weekend"
+                elif any(w in kl for w in BUS_WEEKDAY_KWS):
+                    child_bucket = "weekday"
+                if kl in ("updated", "updated_at", "timestamp", "created_at", "current_time"):
+                    continue
+                _walk(v, child_bucket)
+
+    _walk(obj)
+    return weekdays, weekends, generic
+
+
+def _extract_schedule_from_2gis_state(
+    state: dict[str, Any], offset_min: int = 0
+) -> tuple[list[str], list[str]]:
+    """Ищет в SSR JSON 2ГИС маршрут №165 (в сторону Дорогино/Якутова) и извлекает сетку рейсов."""
+    candidates: list[tuple[int, list[str], list[str]]] = []
+
+    def _search(node: Any) -> None:
+        if isinstance(node, dict):
+            name_val = str(
+                node.get("name")
+                or node.get("route_name")
+                or node.get("number")
+                or node.get("short_name")
+                or ""
+            ).strip()
+            is_165 = bool(re.match(r"^(?:автобус\s*)?165$", name_val, re.I))
+            if is_165:
+                blob = json.dumps(node, ensure_ascii=False).lower()
+                # Оцениваем релевантность направления
+                score = 1
+                if any(k in blob for k in BUS_DIR_FORWARD_KWS):
+                    score += 5
+                if "детская библиотека" in blob:
+                    score += 3
+                wd, we, gen = _collect_times_from_obj(node)
+                wd_n = _normalize_hhmm_list(wd or gen, offset_min=offset_min)
+                we_n = _normalize_hhmm_list(we or gen or wd, offset_min=offset_min)
+                if len(wd_n) >= 4:
+                    candidates.append((score + min(len(wd_n), 40), wd_n, we_n))
+            for v in node.values():
+                _search(v)
+        elif isinstance(node, list):
+            for el in node:
+                _search(el)
+
+    _search(state)
+    if not candidates:
+        return [], []
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    _, best_wd, best_we = candidates[0]
+    return best_wd, best_we
+
+
+def _parse_portal_schedule_html(
+    html: str, offset_min: int = BUS_STOP_OFFSET_MIN
+) -> tuple[list[str], list[str]]:
+    """Парсит расписание маршрута №165 с открытых порталов (bustime.ru / ufatransport.ru)."""
+    soup = BeautifulSoup(html, "html.parser")
+    # Удаляем скрипты, стили и блок «Текущее время в населенном пункте»
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+
+    weekdays_raw: list[str] = []
+    weekends_raw: list[str] = []
+    forward_generic: list[str] = []
+    all_generic: list[str] = []
+
+    # Разбираем секции/таблицы/блоки, содержащие минимум 3 времени HH:MM
+    blocks = soup.find_all(["table", "section", "div", "ul", "p"])
+    visited_texts: set[str] = set()
+    for blk in blocks:
+        # Берём компактные листовые/средние контейнеры с расписанием
+        txt = blk.get_text(" ", strip=True)
+        if not txt or len(txt) > 3500 or txt in visited_texts:
+            continue
+        if "текущее время" in txt.lower() and len(BUS_HHMM_RE.findall(txt)) <= 2:
+            continue
+        times = [f"{int(a):02d}:{b}" for a, b in BUS_HHMM_RE.findall(txt)]
+        if len(times) < 3:
+            continue
+        # Если внутри есть дочерние блоки, которые сами несут почти все те же времена, пропустим обёртку
+        child_has_same = False
+        for ch in blk.find_all(["table", "div", "ul"], recursive=False):
+            ch_times = BUS_HHMM_RE.findall(ch.get_text(" ", strip=True))
+            if len(ch_times) >= max(3, int(len(times) * 0.8)):
+                child_has_same = True
+                break
+        if child_has_same:
+            continue
+        visited_texts.add(txt)
+
+        # Смотрим контекст блока + ближайшего заголовка
+        prev_h = blk.find_previous(["h1", "h2", "h3", "h4", "strong", "b", "caption"])
+        ctx = (txt[:220] + " " + (prev_h.get_text(" ", strip=True) if prev_h else "")).lower()
+
+        # Проверяем, не обратное ли это направление (до Колхозного рынка)
+        is_reverse = (
+            ("до колхозн" in ctx or "в сторону колхозн" in ctx or "→ колхозн" in ctx)
+            and not any(k in ctx for k in ("до якутов", "до дорогино", "до иглино", "→ якутов", "→ дорог", "→ иглин"))
+        )
+        if is_reverse:
+            continue
+
+        is_forward = any(k in ctx for k in BUS_DIR_FORWARD_KWS) or "колхозный рынок" in ctx
+        if any(k in ctx for k in BUS_WEEKEND_KWS) and not any(k in ctx for k in BUS_WEEKDAY_KWS):
+            weekends_raw.extend(times)
+        elif any(k in ctx for k in BUS_WEEKDAY_KWS) and not any(k in ctx for k in BUS_WEEKEND_KWS):
+            weekdays_raw.extend(times)
+        elif is_forward:
+            forward_generic.extend(times)
+        else:
+            all_generic.extend(times)
+
+    # Определяем, нужно ли сдвигать на +3 мин (если на портале указано время от конечной, а не от Детской библиотеки)
+    page_low = soup.get_text(" ", strip=True).lower()
+    effective_offset = 0 if "расписание остановки детская библиотека" in page_low else offset_min
+
+    wd = _normalize_hhmm_list(weekdays_raw or forward_generic or all_generic, offset_min=effective_offset)
+    we = _normalize_hhmm_list(weekends_raw or forward_generic or weekdays_raw or all_generic, offset_min=effective_offset)
+    return wd, we
+
+
+async def _fetch_bus_from_2gis(session: aiohttp.ClientSession) -> tuple[list[str], list[str], str]:
+    """Источник 1: SSR JSON (initialState / __INITIAL_STATE__) со страницы 2ГИС Уфа."""
+    headers = {
+        **DEFAULT_HEADERS,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Referer": "https://2gis.ru/ufa",
+    }
+    targets = [
+        (BUS_165_2GIS_STOP_URL, 0),
+        (BUS_165_2GIS_SEARCH_URL, 0),
+        (BUS_165_2GIS_ROUTE_URL, BUS_STOP_OFFSET_MIN),
+    ]
+    for url, offset_min in targets:
+        try:
+            async with session.get(
+                url, headers=headers, proxy=TRANSPORT_PROXY, allow_redirects=True
+            ) as resp:
+                if resp.status != 200:
+                    logger.info("[BUS-165] 2ГИС %s вернул HTTP %s", url, resp.status)
+                    continue
+                html = await resp.text(errors="ignore")
+                state = _extract_2gis_initial_state(html)
+                if state:
+                    wd, we = _extract_schedule_from_2gis_state(state, offset_min=offset_min)
+                    if len(wd) >= 4:
+                        logger.info("[BUS-165] Получено из 2ГИС SSR: будни=%d, вых=%d", len(wd), len(we))
+                        return wd, we, "2gis"
+        except Exception as exc:
+            logger.warning("[BUS-165] Ошибка запроса 2ГИС (%s): %s", url, exc)
+    return [], [], ""
+
+
+async def _fetch_bus_from_portals(session: aiohttp.ClientSession) -> tuple[list[str], list[str], str]:
+    """Источник 2: открытые транспортные порталы Уфы (bustime.ru / ufatransport.ru)."""
+    headers = {
+        **DEFAULT_HEADERS,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    portal_urls = [
+        ("bustime", "https://bustime.ru/ufa/bus-165/"),
+        ("bustime", "https://ru.busti.me/ufa/bus-165/"),
+        ("ufatransport", "https://ufatransport.ru/routes/165"),
+        ("ufatransport", "https://ufatransport.ru/bus/165"),
+    ]
+    for src_code, url in portal_urls:
+        try:
+            async with session.get(
+                url, headers=headers, proxy=TRANSPORT_PROXY, allow_redirects=True
+            ) as resp:
+                if resp.status != 200:
+                    logger.info("[BUS-165] Портал %s вернул HTTP %s", url, resp.status)
+                    continue
+                html = await resp.text(errors="ignore")
+                wd, we = _parse_portal_schedule_html(html, offset_min=BUS_STOP_OFFSET_MIN)
+                if len(wd) >= 4:
+                    logger.info(
+                        "[BUS-165] Получено с %s (%s): будни=%d, вых=%d",
+                        src_code, url, len(wd), len(we),
+                    )
+                    return wd, we, src_code
+        except Exception as exc:
+            logger.warning("[BUS-165] Ошибка портала %s: %s", url, exc)
+    return [], [], ""
+
+
+def _bus_source_label(source: str) -> str:
+    return {
+        "2gis": "2ГИС (авто)",
+        "bustime": "Bustime (авто)",
+        "ufatransport": "UfaTransport (авто)",
+        "client_sync": "Синхронизация с телефона",
+    }.get(source, "Ожидание синхронизации")
+
+
+async def fetch_bus_165_live() -> dict[str, Any]:
+    """Каскадная загрузка расписания №165 (Детская библиотека -> Дорогино): 2ГИС -> порталы Уфы."""
+    dt = now_ufa()
+    async with make_http_session(TRANSPORT_TIMEOUT) as session:
+        wd, we, src = await _fetch_bus_from_2gis(session)
+        if not wd:
+            wd, we, src = await _fetch_bus_from_portals(session)
+
+    if not wd:
+        raise RuntimeError("Не удалось получить расписание №165 с сервера (2ГИС и порталы недоступны)")
+
+    return {
+        "weekdays": wd,
+        "weekends": we or wd,
+        "source": src,
+        "source_label": _bus_source_label(src),
+        "updated_ts": dt.timestamp(),
+        "updated_at": dt.strftime("%H:%M"),
+        "updated_date": dt.strftime("%d.%m.%Y"),
+        "stop_name": "Детская библиотека",
+        "stop_address": "ул. Первомайская, Уфа",
+        "station_id": BUS_165_STATION_ID,
+        "station_url": BUS_165_2GIS_STOP_URL,
+        "needs_client_sync": False,
+        "error": None,
+    }
+
+
+def _default_empty_bus_state(error: str | None = None) -> dict[str, Any]:
+    return {
+        "weekdays": [],
+        "weekends": [],
+        "source": "none",
+        "source_label": "Ожидание синхронизации",
+        "updated_ts": 0,
+        "updated_at": "",
+        "updated_date": "",
+        "stop_name": "Детская библиотека",
+        "stop_address": "ул. Первомайская, Уфа",
+        "station_id": BUS_165_STATION_ID,
+        "station_url": BUS_165_2GIS_STOP_URL,
+        "needs_client_sync": True,
+        "error": error,
+    }
+
+
+async def refresh_bus_165(cache: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    """Возвращает актуальное расписание автобуса №165 с кэшированием на 6 часов в cache.json."""
+    async with BUS_LOCK:
+        dt = now_ufa()
+        existing = cache.get("bus_165")
+        if isinstance(existing, dict):
+            existing.setdefault("station_id", BUS_165_STATION_ID)
+            existing.setdefault("station_url", BUS_165_2GIS_STOP_URL)
+            existing.setdefault("stop_name", "Детская библиотека")
+            existing.setdefault("stop_address", "ул. Первомайская, Уфа")
+        else:
+            existing = None
+
+        has_valid = bool(existing and existing.get("weekdays"))
+        age = dt.timestamp() - float(existing.get("updated_ts") or 0) if existing else BUS_CACHE_TTL + 1
+
+        # Кэш валиден в течение 6 часов (при ручном force обновляем, если старше 5 минут или пустой)
+        if has_valid and ((not force and age < BUS_CACHE_TTL) or (force and age < 300)):
+            existing["needs_client_sync"] = False
+            return existing
+
+        try:
+            fresh = await fetch_bus_165_live()
+            cache["bus_165"] = fresh
+            return fresh
+        except Exception as exc:
+            logger.warning("[BUS-165] Серверное обновление не удалось: %s", exc)
+            if has_valid and existing is not None:
+                existing["error"] = str(exc)
+                existing["needs_client_sync"] = age >= BUS_CACHE_TTL
+                cache["bus_165"] = existing
+                return existing
+            empty = _default_empty_bus_state(error=str(exc))
+            cache["bus_165"] = empty
+            return empty
+
+
+# ==============================================================================
 # ОБНОВЛЕНИЕ И КЭШИРОВАНИЕ ДАННЫХ
 # ==============================================================================
 
@@ -816,13 +1237,17 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
         cache = load_json(CACHE_FILE, {})
         dt = now_ufa()
 
+        bus_165 = await refresh_bus_165(cache, force=force)
+
         if not force and cache.get("updated_ts"):
             if (dt.timestamp() - float(cache["updated_ts"])) < 180:
+                save_json(CACHE_FILE, cache)
                 eljur_cached_data = _sanitize_cached_schedule(
                     cache.get("eljur") or {"schedule": {}, "grades": []}
                 )
                 return {
                     "eljur": eljur_cached_data,
+                    "bus_165": bus_165,
                     "eljur_cached": bool(cache.get("eljur_error")),
                     "eljur_error": cache.get("eljur_error"),
                     "updated_at": cache.get("updated_at", dt.strftime("%H:%M:%S")),
@@ -853,6 +1278,7 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
 
         return {
             "eljur": eljur_data,
+            "bus_165": bus_165,
             "eljur_cached": eljur_cached,
             "eljur_error": eljur_error,
             "updated_at": updated_at,
@@ -872,7 +1298,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v6 — CRIMSON APEX × SHARK TURBO 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v7 — CRIMSON APEX × SHARK TURBO 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1142,10 +1568,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       color: #ff6b72;
     }
 
-    /* TURBO PROGRESS BAR (5s normal / 2.5s <5m) + SHARK FIN ON TIP */
+    /* TURBO PROGRESS BAR (5s normal / 2.5s <5m) — гладкая полоса со светящимся бликом */
     .turbo-bar-outer {
       position: relative;
-      padding-top: 9px;
+      padding-top: 2px;
     }
 
     .turbo-track {
@@ -1203,23 +1629,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       position: absolute;
       top: 0;
       right: 0;
-      width: 5px;
+      width: 8px;
       height: 100%;
-      background: #fff;
+      background: linear-gradient(90deg, rgba(255, 140, 145, 0.15) 0%, #ffffff 100%);
       border-radius: 0 4px 4px 0;
-    }
-
-    /* Миниатюрный светящийся SVG-плавник акулы на кончике полосы прогресса */
-    .turbo-fin {
-      position: absolute;
-      top: 0;
-      left: 0%;
-      width: 16px;
-      height: 12px;
-      margin-left: -12px;
-      pointer-events: none;
-      transition: left 0.5s linear;
-      will-change: left;
+      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.85), 0 0 12px 2px rgba(255, 30, 39, 0.85);
     }
 
     .turbo-fill.turbo-fast::before { animation-duration: 2.5s; }
@@ -1706,7 +2120,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16"/><circle cx="8.5" cy="15" r="1"/><circle cx="15.5" cy="15" r="1"/><path d="M6 18v2M18 18v2"/></svg>
             АВТОБУС №165
           </span>
-          <span class="chip crimson">UTC+5</span>
+          <span class="chip crimson" id="busBadgeHome">UTC+5</span>
         </div>
         <div class="route-banner">⚡ ДЕТСКАЯ БИБЛИОТЕКА → ДОРОГИНО</div>
 
@@ -1715,14 +2129,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <div class="bus-caption" id="busCaptionHome">Ближайший рейс</div>
             <div class="bus-next-time" id="busNextTimeHome">--:--</div>
           </div>
-          <div class="bus-countdown-pill" id="busCountdownHome">расчёт...</div>
+          <div class="bus-countdown-pill" id="busCountdownHome">загрузка...</div>
         </div>
 
         <div class="progress-wrap">
           <div class="turbo-bar-outer">
-            <svg class="turbo-fin" id="busFinHome" viewBox="0 0 18 12" fill="none" aria-hidden="true">
-              <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
-            </svg>
             <div class="turbo-track">
               <div class="turbo-fill" id="busProgressHome">
                 <div class="turbo-plasma"></div>
@@ -1740,7 +2151,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="btn-row">
           <button class="btn primary" onclick="openSheet('sheetBuses')">Все рейсы</button>
-          <a class="btn" href="https://2gis.ru/ufa/route/2393143076755373" target="_blank" rel="noopener">2ГИС маршрут ↗</a>
+          <a class="btn" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">2ГИС маршрут ↗</a>
         </div>
       </div>
 
@@ -1833,7 +2244,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </svg>
         <div class="card-head">
           <span class="card-label">АВТОБУС №165</span>
-          <span class="chip crimson">32 рейса • UTC+5</span>
+          <span class="chip crimson" id="busBadgeTab">UTC+5</span>
         </div>
         <div class="route-banner">⚡ ДЕТСКАЯ БИБЛИОТЕКА → ДОРОГИНО</div>
 
@@ -1842,14 +2253,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <div class="bus-caption" id="busCaptionTab">Ближайший рейс</div>
             <div class="bus-next-time" id="busNextTimeTab">--:--</div>
           </div>
-          <div class="bus-countdown-pill" id="busCountdownTab">расчёт...</div>
+          <div class="bus-countdown-pill" id="busCountdownTab">загрузка...</div>
         </div>
 
         <div class="progress-wrap">
           <div class="turbo-bar-outer">
-            <svg class="turbo-fin" id="busFinTab" viewBox="0 0 18 12" fill="none" aria-hidden="true">
-              <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
-            </svg>
             <div class="turbo-track">
               <div class="turbo-fill" id="busProgressTab">
                 <div class="turbo-plasma"></div>
@@ -1865,15 +2273,15 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="bus-upcoming-row" id="busUpcomingTab"></div>
 
-        <a class="btn primary" style="width:100%" href="https://2gis.ru/ufa/route/2393143076755373" target="_blank" rel="noopener">
-          Открыть маршрут №165 в 2ГИС ↗
+        <a class="btn primary" style="width:100%" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">
+          Остановка «Детская библиотека» в 2ГИС ↗
         </a>
       </div>
 
       <div class="card">
         <div class="card-head">
           <span class="card-label">ОТПРАВЛЕНИЕ: ДЕТСКАЯ БИБЛИОТЕКА</span>
-          <span class="chip">→ Дорогино</span>
+          <span class="chip" id="busSourceChip">→ Дорогино</span>
         </div>
         <div class="bus-grid" id="busGridTab"></div>
       </div>
@@ -1906,32 +2314,26 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <div class="sheet-body">
         <div class="bus-grid" id="busGridSheet" style="margin-bottom:14px;"></div>
-        <a class="btn primary" style="width:100%" href="https://2gis.ru/ufa/route/2393143076755373" target="_blank" rel="noopener">
-          Открыть маршрут в 2ГИС ↗
+        <a class="btn primary" style="width:100%" href="__BUS_2GIS_URL__" target="_blank" rel="noopener">
+          Остановка «Детская библиотека» в 2ГИС ↗
         </a>
       </div>
     </div>
   </div>
 
   <script>
-    // Расписание отправления автобуса №165 от остановки «Детская библиотека» в сторону Дорогино (UTC+5)
-    const BUS_165 = [
-      "07:33", "08:03", "08:28", "08:53", "09:18", "09:43",
-      "10:08", "10:38", "11:08", "11:38", "12:08", "12:38",
-      "13:08", "13:33", "14:03", "14:33", "15:03", "15:33",
-      "16:03", "16:33", "16:58", "17:18", "17:38", "17:58",
-      "18:18", "18:38", "18:58", "19:23", "19:48", "20:18",
-      "20:48", "21:23"
-    ];
     const ALGA_CARD_NUMBER = __ALGA_CARD_JSON__;
+    const BUS_STATION_ID = "2393323281055814";
+    const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v6";
+    const STORAGE_KEY = "ufa_widget_cache_v7";
 
     let appData = null;
     let dayMode = "auto";
     let selectedWeekIso = null;
     let toastTimer = null;
+    let clientBusSyncAttempted = false;
 
     // Кэшированные ключи состояния для 60 FPS (без перерисовки innerHTML каждую секунду)
     let lastBusStructKey = "";
@@ -2065,12 +2467,32 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
-    /* ==================== АВТОБУС №165 (60 FPS — ТОЛЬКО TEXTCONTENT И WIDTH) ==================== */
-    function computeBusState(ufa) {
+    /* ==================== АВТОБУС №165 (РЕАЛЬНОЕ РАСПИСАНИЕ + 60 FPS + CLIENT SYNC) ==================== */
+    function getActiveBusInfo(ufa) {
+      const busObj = (appData && appData.bus_165) || {};
+      const dow = ufa.getDay(); // 0=Вс, 6=Сб
+      const isWeekend = (dow === 0 || dow === 6);
+      const wd = Array.isArray(busObj.weekdays) ? busObj.weekdays : [];
+      const we = Array.isArray(busObj.weekends) ? busObj.weekends : [];
+      const times = isWeekend ? (we.length ? we : wd) : (wd.length ? wd : we);
+      const dayTypeLabel = isWeekend ? "Выходные" : "Будни";
+      const srcShort = busObj.source === "2gis"
+        ? "2ГИС"
+        : busObj.source === "bustime"
+          ? "Bustime"
+          : busObj.source === "ufatransport"
+            ? "UfaTransport"
+            : busObj.source === "client_sync"
+              ? "Синхр."
+              : "Авто";
+      return { times, isWeekend, dayTypeLabel, srcShort, busObj };
+    }
+
+    function computeBusState(ufa, times) {
       const nowTotalSec = ufa.getHours() * 3600 + ufa.getMinutes() * 60 + ufa.getSeconds();
       let nextIdx = -1;
-      for (let i = 0; i < BUS_165.length; i++) {
-        const [bh, bm] = BUS_165[i].split(":").map(Number);
+      for (let i = 0; i < times.length; i++) {
+        const [bh, bm] = times[i].split(":").map(Number);
         if (bh * 3600 + bm * 60 >= nowTotalSec) {
           nextIdx = i;
           break;
@@ -2079,25 +2501,47 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return { nowTotalSec, nextIdx };
     }
 
-    function renderBusStructure(nextIdx, nowTotalSec) {
-      let nextTimeText = BUS_165[0];
+    function renderBusStructure(times, nextIdx, nowTotalSec, info) {
+      const badgeHome = document.getElementById("busBadgeHome");
+      const badgeTab = document.getElementById("busBadgeTab");
+      const srcChip = document.getElementById("busSourceChip");
+      if (badgeHome) badgeHome.textContent = times.length ? `${info.dayTypeLabel} • ${info.srcShort}` : "Синхронизация...";
+      if (badgeTab) badgeTab.textContent = times.length ? `${times.length} рейсов • ${info.dayTypeLabel}` : "Загрузка...";
+      if (srcChip) srcChip.textContent = info.busObj.updated_at ? `${info.srcShort} • ${info.busObj.updated_at}` : "→ Дорогино";
+
+      if (!times.length) {
+        for (const suffix of ["Home", "Tab"]) {
+          document.getElementById(`busCaption${suffix}`).textContent = "Расписание маршрута №165";
+          document.getElementById(`busNextTime${suffix}`).textContent = "--:--";
+          document.getElementById(`busPrevLabel${suffix}`).textContent = "Ост. Детская библиотека";
+          document.getElementById(`busNextLabel${suffix}`).textContent = "Ожидание данных...";
+          document.getElementById(`busUpcoming${suffix}`).innerHTML =
+            `<div class="bus-mini-chip" style="grid-column:1/-1;justify-content:center;color:var(--muted);font-size:12.5px;">Загружаем расписание из 2ГИС / Bustime...</div>`;
+        }
+        const emptyGrid = `<div class="empty-state" style="grid-column:1/-1;padding:12px;">Расписание загружается... Нажмите обновить, если сервер не ответил.</div>`;
+        document.getElementById("busGridSheet").innerHTML = emptyGrid;
+        document.getElementById("busGridTab").innerHTML = emptyGrid;
+        return;
+      }
+
+      let nextTimeText = times[0];
       let captionText = "Первый рейс завтра";
       let prevLabel = "Сегодня завершено";
-      let nextLabel = `Детская библ. ${BUS_165[0]}`;
+      let nextLabel = `Детская библ. ${times[0]}`;
       let upcomingHtml = `<div class="bus-mini-chip" style="grid-column:1/-1;justify-content:center;color:var(--muted);font-size:12.5px;">На сегодня все рейсы выполнены</div>`;
 
       if (nextIdx !== -1) {
-        const nextTime = BUS_165[nextIdx];
+        const nextTime = times[nextIdx];
         nextTimeText = nextTime;
-        captionText = "Ближайший рейс";
-        prevLabel = nextIdx > 0 ? `Пред. ${BUS_165[nextIdx - 1]}` : "Первый рейс дня";
+        captionText = `Ближайший рейс (${info.dayTypeLabel.toLowerCase()})`;
+        prevLabel = nextIdx > 0 ? `Пред. ${times[nextIdx - 1]}` : "Первый рейс дня";
         nextLabel = `Детская библ. ${nextTime}`;
 
         const nextTwo = [];
-        for (let j = nextIdx + 1; j < Math.min(BUS_165.length, nextIdx + 3); j++) {
-          const [bh, bm] = BUS_165[j].split(":").map(Number);
+        for (let j = nextIdx + 1; j < Math.min(times.length, nextIdx + 3); j++) {
+          const [bh, bm] = times[j].split(":").map(Number);
           const mins = Math.ceil((bh * 3600 + bm * 60 - nowTotalSec) / 60);
-          nextTwo.push({ time: BUS_165[j], mins });
+          nextTwo.push({ time: times[j], mins });
         }
         upcomingHtml = nextTwo.length > 0
           ? nextTwo.map(x => `<div class="bus-mini-chip"><span class="bus-mini-time">${x.time}</span><span class="bus-mini-in">${formatMinutesRu(x.mins)}</span></div>`).join("")
@@ -2112,8 +2556,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         document.getElementById(`busUpcoming${suffix}`).innerHTML = upcomingHtml;
       }
 
-      const nextBusStr = nextIdx !== -1 ? BUS_165[nextIdx] : null;
-      const gridHtml = BUS_165.map(t => {
+      const nextBusStr = nextIdx !== -1 ? times[nextIdx] : null;
+      const gridHtml = times.map(t => {
         const [bh, bm] = t.split(":").map(Number);
         const busSec = bh * 3600 + bm * 60;
         let cls = "bus-cell";
@@ -2126,21 +2570,23 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     function tickBusFast(ufa) {
-      const { nowTotalSec, nextIdx } = computeBusState(ufa);
+      const info = getActiveBusInfo(ufa);
+      const times = info.times;
+      const { nowTotalSec, nextIdx } = computeBusState(ufa, times);
       const minBucket = Math.floor(nowTotalSec / 60);
-      const structKey = `${nextIdx}|${minBucket}`;
+      const structKey = `${times.length}|${info.isWeekend ? 1 : 0}|${info.busObj.updated_ts || 0}|${nextIdx}|${minBucket}`;
       if (structKey !== lastBusStructKey) {
         lastBusStructKey = structKey;
-        renderBusStructure(nextIdx, nowTotalSec);
+        renderBusStructure(times, nextIdx, nowTotalSec, info);
       }
 
-      let cdText = "рейсы завершены";
+      let cdText = times.length ? "рейсы завершены" : "ожидание...";
       let cdClass = "bus-countdown-pill done";
       let pct = 0;
       let turboFast = false;
 
-      if (nextIdx !== -1) {
-        const [nh, nm] = BUS_165[nextIdx].split(":").map(Number);
+      if (times.length && nextIdx !== -1) {
+        const [nh, nm] = times[nextIdx].split(":").map(Number);
         const nextSec = nh * 3600 + nm * 60;
         const diffSec = Math.max(0, nextSec - nowTotalSec);
         cdText = diffSec <= 0 ? "отправляется" : formatCountdownSec(diffSec);
@@ -2149,7 +2595,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         let prevSec = nextSec - 30 * 60;
         if (nextIdx > 0) {
-          const [ph, pm] = BUS_165[nextIdx - 1].split(":").map(Number);
+          const [ph, pm] = times[nextIdx - 1].split(":").map(Number);
           prevSec = ph * 3600 + pm * 60;
         }
         const span = Math.max(60, nextSec - prevSec);
@@ -2166,9 +2612,68 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const barEl = document.getElementById(`busProgress${suffix}`);
         barEl.style.width = pctStr;
         barEl.classList.toggle("turbo-fast", turboFast);
+      }
+    }
 
-        const finEl = document.getElementById(`busFin${suffix}`);
-        finEl.style.left = pctStr;
+    function normalizeClientTimes(rawList, offsetMin = 0) {
+      const set = new Set();
+      for (const item of rawList) {
+        const m = String(item || "").match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+        if (!m) continue;
+        let tot = parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + offsetMin;
+        tot = ((tot % 1440) + 1440) % 1440;
+        if (tot >= 300 && tot <= 1435) set.add(tot);
+      }
+      return Array.from(set).sort((a, b) => a - b).map(t =>
+        `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`
+      );
+    }
+
+    async function tryClientBusSync() {
+      if (clientBusSyncAttempted) return;
+      clientBusSyncAttempted = true;
+      // Клиентский фоллбэк (с российского IP телефона): пробуем получить расписание и отправить на /api/bus/sync
+      const endpoints = [
+        { url: "https://bustime.ru/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN },
+        { url: "https://ru.busti.me/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN },
+        { url: `https://2gis.ru/ufa/station/${BUS_STATION_ID}`, offset: 0 }
+      ];
+      for (const ep of endpoints) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 7000);
+          const res = await fetch(ep.url, { mode: "cors", signal: ctrl.signal });
+          clearTimeout(tid);
+          if (!res.ok) continue;
+          const text = await res.text();
+          const matches = text.match(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/g) || [];
+          const normalized = normalizeClientTimes(matches, ep.offset);
+          if (normalized.length >= 6) {
+            const syncResp = await fetch("/api/bus/sync", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "same-origin",
+              body: JSON.stringify({
+                weekdays: normalized,
+                weekends: normalized,
+                source: "client_sync"
+              })
+            });
+            if (syncResp.ok) {
+              const payload = await syncResp.json();
+              if (payload && payload.bus_165 && appData) {
+                appData.bus_165 = payload.bus_165;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+                lastBusStructKey = "";
+                tickBusFast(getUfaNow());
+                showToast("Расписание 165 синхронизировано");
+              }
+              return;
+            }
+          }
+        } catch (e) {
+          // CORS или таймаут — пробуем следующий источник
+        }
       }
     }
 
@@ -2363,9 +2868,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
                   <span class="break-timer" id="breakTimer">${formatCountdownSec(leftSec)}</span>
                 </div>
                 <div class="turbo-bar-outer">
-                  <svg class="turbo-fin" id="breakFin" viewBox="0 0 18 12" fill="none" aria-hidden="true">
-                    <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
-                  </svg>
                   <div class="turbo-track">
                     <div class="turbo-fill" id="breakFill">
                       <div class="turbo-plasma"></div>
@@ -2396,9 +2898,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
               liveBadgeHtml = `<span class="lesson-live-badge" id="activeLessonTimer">${formatCountdownSec(eSec - nowTotalSec)}</span>`;
               progressHtml = `
                 <div class="turbo-bar-outer">
-                  <svg class="turbo-fin" id="activeLessonFin" viewBox="0 0 18 12" fill="none" aria-hidden="true">
-                    <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
-                  </svg>
                   <div class="turbo-track">
                     <div class="turbo-fill" id="activeLessonFill">
                       <div class="turbo-plasma"></div>
@@ -2455,13 +2954,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const pctStr = `${pct.toFixed(1)}%`;
         const timerEl = document.getElementById("activeLessonTimer");
         const fillEl = document.getElementById("activeLessonFill");
-        const finEl = document.getElementById("activeLessonFin");
         if (timerEl) timerEl.textContent = formatCountdownSec(leftSec);
         if (fillEl) {
           fillEl.style.width = pctStr;
           fillEl.classList.toggle("turbo-fast", leftSec < 300);
         }
-        if (finEl) finEl.style.left = pctStr;
       }
 
       if (activeBreakMeta) {
@@ -2471,13 +2968,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const pctStr = `${pct.toFixed(1)}%`;
         const timerEl = document.getElementById("breakTimer");
         const fillEl = document.getElementById("breakFill");
-        const finEl = document.getElementById("breakFin");
         if (timerEl) timerEl.textContent = formatCountdownSec(leftSec);
         if (fillEl) {
           fillEl.style.width = pctStr;
           fillEl.classList.toggle("turbo-fast", leftSec < 300);
         }
-        if (finEl) finEl.style.left = pctStr;
       }
     }
 
@@ -2536,10 +3031,15 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function renderServerData() {
       if (!appData) return;
       const ufa = getUfaNow();
+      lastBusStructKey = "";
       lastSchedStructKey = "";
+      tickBusFast(ufa);
       renderWeekStrip(ufa);
       renderScheduleStructure(ufa, false);
       renderGrades();
+      if (appData.bus_165 && (appData.bus_165.needs_client_sync || !(appData.bus_165.weekdays && appData.bus_165.weekdays.length))) {
+        tryClientBusSync();
+      }
       const updTime = appData.updated_at || "--:--:--";
       const updDate = appData.updated_date ? ` (${appData.updated_date})` : "";
       document.getElementById("footerUpdated").textContent = `Последнее обновление: ${updTime}${updDate}`;
@@ -2618,6 +3118,7 @@ def render_index_html() -> str:
         INDEX_HTML_TEMPLATE
         .replace("__ALGA_MASK__", ALGA_CARD_MASK)
         .replace("__ALGA_CARD_JSON__", json.dumps(ALGA_CARD_NUMBER))
+        .replace("__BUS_2GIS_URL__", BUS_165_2GIS_STOP_URL)
     )
 
 
@@ -2640,7 +3141,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v6";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v7";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -2741,6 +3242,51 @@ async def handle_api_data(request: web.Request) -> web.Response:
     return resp
 
 
+async def handle_api_bus_sync(request: web.Request) -> web.Response:
+    """Клиентский фоллбэк: принимает расписание №165 от телефона (РФ IP) и сохраняет в cache.json."""
+    if not _is_authorized(request):
+        return web.json_response({"ok": False, "error": "Forbidden"}, status=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+    raw_wd = body.get("weekdays") if isinstance(body, dict) else None
+    raw_we = body.get("weekends") if isinstance(body, dict) else None
+    if not isinstance(raw_wd, list):
+        raw_wd = body.get("times") if isinstance(body, dict) and isinstance(body.get("times"), list) else []
+    if not isinstance(raw_we, list):
+        raw_we = raw_wd
+
+    wd = _normalize_hhmm_list(raw_wd, offset_min=0)
+    we = _normalize_hhmm_list(raw_we, offset_min=0) or wd
+    if len(wd) < 4:
+        return web.json_response({"ok": False, "error": "Недостаточно валидных рейсов HH:MM"}, status=400)
+
+    dt = now_ufa()
+    bus_state = {
+        "weekdays": wd,
+        "weekends": we,
+        "source": "client_sync",
+        "source_label": _bus_source_label("client_sync"),
+        "updated_ts": dt.timestamp(),
+        "updated_at": dt.strftime("%H:%M"),
+        "updated_date": dt.strftime("%d.%m.%Y"),
+        "stop_name": "Детская библиотека",
+        "stop_address": "ул. Первомайская, Уфа",
+        "station_id": BUS_165_STATION_ID,
+        "station_url": BUS_165_2GIS_STOP_URL,
+        "needs_client_sync": False,
+        "error": None,
+    }
+    async with BUS_LOCK:
+        cache = load_json(CACHE_FILE, {})
+        cache["bus_165"] = bus_state
+        save_json(CACHE_FILE, cache)
+    logger.info("[BUS-165] Сохранено расписание от клиента: будни=%d, вых=%d", len(wd), len(we))
+    return web.json_response({"ok": True, "bus_165": bus_state})
+
+
 async def handle_webhook_update(request: web.Request) -> web.Response:
     """Секретный эндпоинт для мгновенного пулла и рестарта: /webhook/update?key=..."""
     if not UPDATE_WEBHOOK_KEY:
@@ -2821,7 +3367,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v6 (CRIMSON APEX × SHARK TURBO 60 FPS) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v7 (CRIMSON APEX × SHARK TURBO 60 FPS) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -2839,6 +3385,7 @@ def create_app() -> web.Application:
     app.router.add_get(f"/{SECRET_SLUG}", handle_app)
     app.router.add_get(f"/{SECRET_SLUG}/", handle_app)
     app.router.add_get("/api/data", handle_api_data)
+    app.router.add_post("/api/bus/sync", handle_api_bus_sync)
     app.router.add_get("/webhook/update", handle_webhook_update)
     app.router.add_post("/webhook/update", handle_webhook_update)
     app.router.add_get("/manifest.json", handle_manifest)
