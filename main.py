@@ -74,12 +74,12 @@ BUS_165_SCHEDULE = [
 ]
 BUS_165_2GIS_URL = "https://2gis.ru/ufa/route/2393143076755373"
 
-# Карта «Алга» (только ручной учёт, номер из ENV)
+# Карта «Алга» (номер из ENV, без сетевых запросов)
 ALGA_CARD_NUMBER = os.getenv("ALGA_CARD_NUMBER", "").strip()
 ALGA_CARD_MASK = (
     f"•••• {ALGA_CARD_NUMBER[-4:]}" if len(ALGA_CARD_NUMBER) >= 4 else "•••• ----"
 )
-ALGA_BALANCE_URL = "https://alga-card.ru/balance/"
+ALGA_SITE_URL = "https://alga-card.ru"
 
 # Автообновление из GitHub
 GIT_REMOTE = os.getenv("GIT_REMOTE", "origin").strip() or "origin"
@@ -92,7 +92,6 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR.parent if BOOTSTRAP_MODE else BASE_DIR
 CONFIG_FILE = DATA_DIR / "config.json"
 CACHE_FILE = DATA_DIR / "cache.json"
-ALGA_STATE_FILE = DATA_DIR / "alga_state.json"
 
 ELJUR_TIMEOUT = aiohttp.ClientTimeout(total=15, connect=7)
 
@@ -114,16 +113,19 @@ MONTHS_RU_GEN = {
     "сентября": 9, "октября": 10, "ноября": 11, "декабря": 12,
 }
 DEFAULT_BELLS = {
-    1: ("08:30", "10:05"),
-    2: ("10:15", "11:50"),
-    3: ("12:20", "13:55"),
-    4: ("14:05", "15:40"),
-    5: ("15:50", "17:25"),
-    6: ("17:35", "19:10"),
-    7: ("19:20", "20:55"),
+    1: ("08:30", "09:15"),
+    2: ("09:20", "10:05"),
+    3: ("10:15", "11:00"),
+    4: ("11:05", "11:50"),
+    5: ("12:20", "13:05"),
+    6: ("13:10", "13:55"),
+    7: ("14:05", "14:50"),
+    8: ("14:55", "15:40"),
+    9: ("15:50", "16:35"),
+    10: ("16:40", "17:25"),
 }
 
-# Регулярка для очистки дублирующегося времени/номера пары в начале названия предмета
+# Регулярка для очистки дублирующегося времени/номера урока в начале названия предмета
 LEADING_TIME_OR_NUM_RE = re.compile(
     r"^\s*(?:"
     r"(?:№\s*)?\d{1,2}\s*[.)]\s*"
@@ -132,6 +134,7 @@ LEADING_TIME_OR_NUM_RE = re.compile(
     r")+"
 )
 TIME_RANGE_RE = re.compile(r"\b(\d{1,2})[:.](\d{2})\s*[-–—−]\s*(\d{1,2})[:.](\d{2})\b")
+SINGLE_TIME_RE = re.compile(r"\b(\d{1,2})[:.](\d{2})\b")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -170,42 +173,6 @@ def save_json(path: Path, data: Any) -> None:
         logger.error("Ошибка записи %s: %s", path.name, exc)
 
 
-def load_alga_state() -> dict[str, Any]:
-    raw = load_json(ALGA_STATE_FILE, {})
-    if not isinstance(raw, dict):
-        raw = {}
-    bal = raw.get("balance")
-    fare = raw.get("fare", 34)
-    try:
-        bal = round(float(bal), 2) if bal is not None else None
-    except (TypeError, ValueError):
-        bal = None
-    try:
-        fare = round(float(fare), 2)
-        if fare <= 0:
-            fare = 34
-    except (TypeError, ValueError):
-        fare = 34
-    return {
-        "balance": bal,
-        "fare": fare,
-        "updated_at": raw.get("updated_at"),
-        "updated_ts": float(raw.get("updated_ts") or 0),
-    }
-
-
-def save_alga_state_file(balance: float | None, fare: float, updated_at: str | None = None) -> dict[str, Any]:
-    dt = now_ufa()
-    state = {
-        "balance": round(float(balance), 2) if balance is not None else None,
-        "fare": round(float(fare), 2) if fare and float(fare) > 0 else 34,
-        "updated_at": updated_at or dt.strftime("%H:%M"),
-        "updated_ts": dt.timestamp(),
-    }
-    save_json(ALGA_STATE_FILE, state)
-    return state
-
-
 def get_legacy_key() -> str:
     env_key = os.getenv("ACCESS_KEY", "").strip()
     if env_key:
@@ -236,6 +203,30 @@ def clean_subject_name(raw: str) -> str:
     cleaned = LEADING_TIME_OR_NUM_RE.sub("", cleaned).strip()
     cleaned = re.sub(r"^[-–—−:·•|]+\s*", "", cleaned).strip()
     return cleaned or text
+
+
+def add_minutes_hhmm(hhmm: str, delta_minutes: int = 45) -> str:
+    m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+    if not m:
+        return hhmm
+    total = int(m.group(1)) * 60 + int(m.group(2)) + delta_minutes
+    total = total % (24 * 60)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def normalize_lesson_times(start_t: str, end_t: str) -> tuple[str, str]:
+    """Если время окончания совпадает со временем начала (например, 08:30–08:30), подставляет +45 минут."""
+    s = str(start_t or "").strip()
+    e = str(end_t or "").strip()
+    m_s = re.match(r"^(\d{1,2}):(\d{2})$", s)
+    if not m_s:
+        return s, e
+    s_norm = f"{int(m_s.group(1)):02d}:{m_s.group(2)}"
+    m_e = re.match(r"^(\d{1,2}):(\d{2})$", e)
+    e_norm = f"{int(m_e.group(1)):02d}:{m_e.group(2)}" if m_e else ""
+    if s_norm != "00:00" and (not e_norm or e_norm == s_norm or e_norm == "00:00"):
+        e_norm = add_minutes_hhmm(s_norm, 45)
+    return s_norm, e_norm
 
 
 # ==============================================================================
@@ -409,7 +400,7 @@ async def auto_updater(app: web.Application) -> None:
 
 
 # ==============================================================================
-# ПАРСИНГ ЭЛЖУР (РАСПИСАНИЕ И ОЦЕНКИ)
+# ПАРСИНГ ЭЛЖУР (РАСПИСАНИЕ НА ВСЮ НЕДЕЛЮ И ОЦЕНКИ)
 # ==============================================================================
 
 
@@ -539,15 +530,27 @@ def _extract_lessons_from_html(
                 start_t = f"{int(m_time.group(1)):02d}:{m_time.group(2)}"
                 end_t = f"{int(m_time.group(3)):02d}:{m_time.group(4)}"
             else:
-                num_el = node.select_one(
-                    ".dnevnik-lesson__number, .schedule__number, .lesson-num"
-                )
-                num_match = re.search(
-                    r"\b([1-8])\b",
-                    num_el.get_text(strip=True) if num_el else "",
-                )
-                pair_num = int(num_match.group(1)) if num_match else idx
-                start_t, end_t = DEFAULT_BELLS.get(pair_num, ("00:00", "00:00"))
+                m_single = None
+                for src in time_sources:
+                    if src:
+                        m_single = SINGLE_TIME_RE.search(src)
+                        if m_single:
+                            break
+                if m_single:
+                    start_t = f"{int(m_single.group(1)):02d}:{m_single.group(2)}"
+                    end_t = add_minutes_hhmm(start_t, 45)
+                else:
+                    num_el = node.select_one(
+                        ".dnevnik-lesson__number, .schedule__number, .lesson-num"
+                    )
+                    num_match = re.search(
+                        r"\b([1-9]|10)\b",
+                        num_el.get_text(strip=True) if num_el else "",
+                    )
+                    lesson_num = int(num_match.group(1)) if num_match else idx
+                    start_t, end_t = DEFAULT_BELLS.get(lesson_num, ("00:00", "00:00"))
+
+            start_t, end_t = normalize_lesson_times(start_t, end_t)
 
             subject = clean_subject_name(raw_subject)
             if not subject or len(subject) < 2:
@@ -588,7 +591,12 @@ def _extract_grades_from_html(page_html: str) -> list[dict[str, Any]]:
     grades_list: list[dict[str, Any]] = []
     seen_subjects: set[str] = set()
 
-    def _add_grade_entry(subject_raw: str, marks: list[str], avg_val: float | None, final_val: str | None = None) -> None:
+    def _add_grade_entry(
+        subject_raw: str,
+        marks: list[str],
+        avg_val: float | None,
+        final_val: str | None = None,
+    ) -> None:
         subj = clean_subject_name(subject_raw)
         if not subj or len(subj) < 2:
             return
@@ -614,7 +622,6 @@ def _extract_grades_from_html(page_html: str) -> list[dict[str, Any]]:
                 entry["final"] = final_val
             grades_list.append(entry)
 
-    # 1. Классические HTML-таблицы ЭлЖура
     for table in soup.select("table"):
         for row in table.select("tr"):
             cells = row.find_all(["td", "th"])
@@ -663,7 +670,6 @@ def _extract_grades_from_html(page_html: str) -> list[dict[str, Any]]:
 
             _add_grade_entry(first_text, marks, avg_val, final_val)
 
-    # 2. Фоллбэк для div-сетки оценок (новый интерфейс ЭлЖура)
     if not grades_list:
         for row in soup.select(
             "div.gq-row, div.grades-row, div.dnevnik-grades__row, div.journal-grades__row, div[data-subject]"
@@ -782,19 +788,26 @@ async def fetch_eljur_data() -> dict[str, Any]:
 
 
 # ==============================================================================
-# ОБНОВЛЕНИЕ И КЭШИРОВАНИЕ ДАННЫХ (БЕЗ АВТОЗАГРУЗКИ АЛГИ)
+# ОБНОВЛЕНИЕ И КЭШИРОВАНИЕ ДАННЫХ
 # ==============================================================================
 
 
 def _sanitize_cached_schedule(eljur_data: dict[str, Any]) -> dict[str, Any]:
-    """Очищает названия предметов даже в старом cache.json при чтении."""
+    """Очищает названия предметов и исправляет время (start==end -> +45 мин) даже в старом cache.json."""
     sched = eljur_data.get("schedule")
     if isinstance(sched, dict):
         for lessons in sched.values():
             if isinstance(lessons, list):
                 for les in lessons:
-                    if isinstance(les, dict) and "subject" in les:
-                        les["subject"] = clean_subject_name(les["subject"])
+                    if isinstance(les, dict):
+                        if "subject" in les:
+                            les["subject"] = clean_subject_name(les["subject"])
+                        if "start" in les:
+                            s, e = normalize_lesson_times(
+                                les.get("start", ""), les.get("end", "")
+                            )
+                            les["start"] = s
+                            les["end"] = e
     return eljur_data
 
 
@@ -802,7 +815,6 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
     async with REFRESH_LOCK:
         cache = load_json(CACHE_FILE, {})
         dt = now_ufa()
-        alga_state = load_alga_state()
 
         if not force and cache.get("updated_ts"):
             if (dt.timestamp() - float(cache["updated_ts"])) < 180:
@@ -813,7 +825,6 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
                     "eljur": eljur_cached_data,
                     "eljur_cached": bool(cache.get("eljur_error")),
                     "eljur_error": cache.get("eljur_error"),
-                    "alga_state": alga_state,
                     "updated_at": cache.get("updated_at", dt.strftime("%H:%M:%S")),
                     "updated_date": cache.get("updated_date", dt.strftime("%d.%m.%Y")),
                 }
@@ -844,7 +855,6 @@ async def refresh_all_data(force: bool = False) -> dict[str, Any]:
             "eljur": eljur_data,
             "eljur_cached": eljur_cached,
             "eljur_error": eljur_error,
-            "alga_state": alga_state,
             "updated_at": updated_at,
             "updated_date": updated_date,
         }
@@ -862,7 +872,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v5 — CRIMSON APEX × SHARK TURBO)
+# HTML / PWA ИНТЕРФЕЙС (v6 — CRIMSON APEX × SHARK TURBO 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -887,14 +897,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       --border-soft: rgba(255, 30, 39, 0.18);
       --crimson: #FF1E27;
       --crimson-dark: #6B000D;
-      --crimson-glow: rgba(255, 30, 39, 0.42);
-      --crimson-soft: rgba(255, 30, 39, 0.15);
+      --crimson-soft: rgba(255, 30, 39, 0.16);
       --text: #F8F5F6;
       --text-soft: #D6C7CB;
       --muted: #937E84;
-      --green: #22C55E;
       --green-soft: rgba(34, 197, 94, 0.16);
-      --blue: #38BDF8;
       --blue-soft: rgba(56, 189, 248, 0.16);
       --amber: #FBBF24;
       --amber-soft: rgba(251, 191, 36, 0.16);
@@ -917,29 +924,20 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     body {
       background-image:
-        radial-gradient(circle at 10% 0%, rgba(255, 30, 39, 0.15) 0%, transparent 40%),
-        radial-gradient(circle at 92% 16%, rgba(107, 0, 13, 0.22) 0%, transparent 42%),
-        repeating-linear-gradient(
-          -45deg,
-          rgba(255, 255, 255, 0.014) 0px,
-          rgba(255, 255, 255, 0.014) 2px,
-          transparent 2px,
-          transparent 8px
-        );
-      background-attachment: fixed;
+        radial-gradient(circle at 12% 0%, rgba(255, 30, 39, 0.14) 0%, transparent 40%),
+        radial-gradient(circle at 92% 16%, rgba(107, 0, 13, 0.2) 0%, transparent 42%);
     }
 
-    /* Водяной знак акулы на фоне */
+    /* Водяной знак акулы на фоне (без тяжёлых фильтров) */
     .shark-watermark {
       position: fixed;
       right: -34px;
       bottom: 84px;
-      width: 310px;
-      height: 180px;
-      opacity: 0.055;
+      width: 300px;
+      height: 170px;
+      opacity: 0.05;
       pointer-events: none;
       z-index: 0;
-      filter: drop-shadow(0 0 18px rgba(255, 30, 39, 0.35));
     }
 
     .app-shell {
@@ -970,21 +968,16 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       width: 40px;
       height: 40px;
       border-radius: 6px 14px 6px 14px;
-      background: linear-gradient(145deg, rgba(255, 30, 39, 0.2), rgba(18, 14, 16, 0.95));
+      background: linear-gradient(145deg, rgba(255, 30, 39, 0.22), #120E10);
       border: 1px solid var(--border);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-      box-shadow: 0 0 18px -4px var(--crimson-glow);
-    }
-
-    .shark-emblem svg {
-      filter: drop-shadow(0 0 6px rgba(255, 30, 39, 0.85));
     }
 
     .brand-date {
-      font-size: 19px;
+      font-size: 18.5px;
       font-weight: 900;
       letter-spacing: -0.4px;
       color: #fff;
@@ -993,45 +986,72 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     .status-line {
-      margin-top: 2px;
+      margin-top: 3px;
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       font-size: 11.5px;
       color: var(--muted);
       font-weight: 600;
     }
 
+    /* Пульсирующие красные кольца сонара вокруг индикатора Онлайн */
+    .sonar-wrap {
+      position: relative;
+      width: 10px;
+      height: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
     .pulse-dot {
       width: 7px;
       height: 7px;
       border-radius: 50%;
       background: var(--crimson);
-      box-shadow: 0 0 10px var(--crimson);
-      flex-shrink: 0;
+      position: relative;
+      z-index: 2;
     }
-    .pulse-dot.cached { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
-    .pulse-dot.offline { background: #64748b; box-shadow: none; }
+    .sonar-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1.5px solid var(--crimson);
+      opacity: 0;
+      animation: sonarPing 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+      will-change: transform, opacity;
+    }
+    .sonar-ring.r2 { animation-delay: 1.1s; }
+    .sonar-wrap.cached .pulse-dot { background: var(--amber); }
+    .sonar-wrap.cached .sonar-ring { border-color: var(--amber); }
+    .sonar-wrap.offline .pulse-dot { background: #64748b; }
+    .sonar-wrap.offline .sonar-ring { display: none; }
+
+    @keyframes sonarPing {
+      0% { transform: scale(0.8); opacity: 0.85; }
+      100% { transform: scale(2.8); opacity: 0; }
+    }
 
     .icon-btn {
       width: 42px;
       height: 42px;
       border-radius: 6px 14px 6px 14px;
       border: 1px solid var(--border);
-      background: linear-gradient(145deg, rgba(255, 30, 39, 0.14), rgba(18, 14, 16, 0.95));
+      background: linear-gradient(145deg, rgba(255, 30, 39, 0.14), #120E10);
       color: #fff;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: transform 0.14s ease, box-shadow 0.2s;
+      transition: transform 0.12s ease;
       flex-shrink: 0;
     }
-    .icon-btn:active { transform: scale(0.92); box-shadow: 0 0 16px var(--crimson-glow); }
+    .icon-btn:active { transform: scale(0.92); }
     .icon-btn.loading svg { animation: spin 0.75s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* CARDS — SHARK FIN CHAMFERED STYLE */
+    /* CARDS — 60 FPS, без тяжёлого блюра */
     .card {
       position: relative;
       background: linear-gradient(160deg, #181114 0%, var(--card) 58%, #0E0A0C 100%);
@@ -1039,7 +1059,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       border-radius: 6px 22px 6px 22px;
       padding: 16px;
       margin-bottom: 14px;
-      box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 30, 39, 0.16);
+      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9);
       overflow: hidden;
     }
 
@@ -1054,7 +1074,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       pointer-events: none;
     }
 
-    /* Полосы скорости в карточке автобуса 165 */
     .speed-lines {
       position: absolute;
       top: 0;
@@ -1069,12 +1088,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     /* Три красные «жаберные» насечки в углу карточки Алга */
     .alga-gills {
       position: absolute;
-      top: 10px;
-      right: 12px;
+      top: 11px;
+      right: 13px;
       display: flex;
       gap: 4px;
       pointer-events: none;
-      opacity: 0.85;
     }
     .alga-gills span {
       display: block;
@@ -1083,7 +1101,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       background: linear-gradient(180deg, var(--crimson), var(--crimson-dark));
       transform: skewX(-24deg);
       border-radius: 2px;
-      box-shadow: 0 0 8px rgba(255, 30, 39, 0.65);
     }
 
     .card-head {
@@ -1125,13 +1142,18 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       color: #ff6b72;
     }
 
-    /* TURBO ANIMATED RED PROGRESS BAR (LEFT -> RIGHT) */
+    /* TURBO PROGRESS BAR (5s normal / 2.5s <5m) + SHARK FIN ON TIP */
+    .turbo-bar-outer {
+      position: relative;
+      padding-top: 9px;
+    }
+
     .turbo-track {
       position: relative;
       height: 9px;
       border-radius: 3px 8px 3px 8px;
       background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 30, 39, 0.22);
+      border: 1px solid rgba(255, 30, 39, 0.24);
       overflow: hidden;
     }
 
@@ -1141,12 +1163,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       width: 0%;
       border-radius: 2px 7px 2px 7px;
       background: linear-gradient(90deg, #6B000D 0%, #B80018 55%, #FF1E27 100%);
-      box-shadow: 0 0 16px rgba(255, 30, 39, 0.65);
       transition: width 0.5s linear;
       overflow: hidden;
+      will-change: width;
     }
 
-    /* Бегущие слева направо диагональные турбо-штрихи */
     .turbo-fill::before {
       content: "";
       position: absolute;
@@ -1155,53 +1176,58 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         -55deg,
         rgba(255, 255, 255, 0.0) 0px,
         rgba(255, 255, 255, 0.0) 7px,
-        rgba(255, 190, 194, 0.36) 7px,
-        rgba(255, 190, 194, 0.36) 13px
+        rgba(255, 195, 198, 0.34) 7px,
+        rgba(255, 195, 198, 0.34) 13px
       );
       background-size: 26px 26px;
-      animation: turboStripes 1.35s linear infinite;
+      animation: turboStripes 5s linear infinite;
     }
 
-    /* Плазменный импульс слева направо + яркий блик на кончике */
     .turbo-plasma {
       position: absolute;
       inset: 0;
       background: linear-gradient(
         90deg,
         transparent 0%,
-        rgba(255, 120, 128, 0.15) 35%,
-        rgba(255, 255, 255, 0.68) 50%,
-        rgba(255, 120, 128, 0.15) 65%,
+        rgba(255, 130, 136, 0.18) 38%,
+        rgba(255, 255, 255, 0.72) 50%,
+        rgba(255, 130, 136, 0.18) 62%,
         transparent 100%
       );
-      transform: translateX(-100%);
-      animation: plasmaSweep 1.8s ease-in-out infinite;
+      transform: translateX(-110%);
+      animation: plasmaSweep 5s linear infinite;
+      will-change: transform;
     }
 
     .turbo-tip {
       position: absolute;
       top: 0;
       right: 0;
-      width: 6px;
+      width: 5px;
       height: 100%;
       background: #fff;
-      box-shadow: 0 0 10px 2px #FF1E27, 0 0 4px #fff;
       border-radius: 0 4px 4px 0;
     }
 
-    .turbo-fill.turbo-fast {
-      box-shadow: 0 0 22px rgba(255, 30, 39, 0.95);
+    /* Миниатюрный светящийся SVG-плавник акулы на кончике полосы прогресса */
+    .turbo-fin {
+      position: absolute;
+      top: 0;
+      left: 0%;
+      width: 16px;
+      height: 12px;
+      margin-left: -12px;
+      pointer-events: none;
+      transition: left 0.5s linear;
+      will-change: left;
     }
-    .turbo-fill.turbo-fast::before {
-      animation-duration: 0.45s;
-    }
-    .turbo-fill.turbo-fast .turbo-plasma {
-      animation-duration: 0.72s;
-    }
+
+    .turbo-fill.turbo-fast::before { animation-duration: 2.5s; }
+    .turbo-fill.turbo-fast .turbo-plasma { animation-duration: 2.5s; }
 
     @keyframes turboStripes {
       0% { background-position: 0 0; }
-      100% { background-position: 26px 0; }
+      100% { background-position: 52px 0; }
     }
 
     @keyframes plasmaSweep {
@@ -1217,9 +1243,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       color: var(--crimson);
       text-transform: uppercase;
       margin-bottom: 8px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
     }
 
     .bus-hero {
@@ -1229,7 +1252,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       align-items: flex-end;
       justify-content: space-between;
       gap: 10px;
-      margin-bottom: 12px;
+      margin-bottom: 8px;
     }
 
     .bus-caption { font-size: 11.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
@@ -1241,13 +1264,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       line-height: 0.95;
       color: #fff;
       font-variant-numeric: tabular-nums;
-      text-shadow: 0 0 24px rgba(255, 30, 39, 0.28);
     }
 
     .bus-countdown-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
       padding: 9px 13px;
       border-radius: 5px 14px 5px 14px;
       background: linear-gradient(135deg, rgba(255, 30, 39, 0.24), rgba(107, 0, 13, 0.45));
@@ -1256,27 +1277,18 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-size: 15px;
       font-weight: 900;
       font-variant-numeric: tabular-nums;
-      box-shadow: 0 0 22px -6px rgba(255, 30, 39, 0.75);
       white-space: nowrap;
     }
 
     .bus-countdown-pill.soon {
       background: linear-gradient(135deg, #FF1E27, #990012);
       border-color: #ff6b72;
-      box-shadow: 0 0 24px -2px rgba(255, 30, 39, 0.95);
-      animation: urgentPulse 1.1s ease-in-out infinite;
     }
 
     .bus-countdown-pill.done {
       background: rgba(255, 255, 255, 0.05);
       border-color: rgba(255, 255, 255, 0.12);
       color: var(--muted);
-      box-shadow: none;
-    }
-
-    @keyframes urgentPulse {
-      0%, 100% { transform: scale(1); }
-      50% { transform: scale(1.03); }
     }
 
     .progress-wrap { margin-bottom: 12px; }
@@ -1326,70 +1338,25 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       font-size: 13px;
       font-weight: 800;
       cursor: pointer;
-      transition: transform 0.12s ease, box-shadow 0.2s;
+      transition: transform 0.12s ease;
     }
     .btn:active { transform: scale(0.96); }
     .btn.primary {
       background: linear-gradient(135deg, #FF1E27 0%, #8C0010 100%);
       border-color: rgba(255, 110, 116, 0.65);
       color: #fff;
-      box-shadow: 0 6px 20px -8px rgba(255, 30, 39, 0.85);
     }
 
-    /* ALGA */
-    .alga-top {
-      position: relative;
-      z-index: 2;
+    /* SCHEDULE & WEEK BAR */
+    .sched-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
-      margin-bottom: 12px;
+      gap: 8px;
+      margin-bottom: 11px;
+      flex-wrap: wrap;
     }
 
-    .alga-balance-btn {
-      background: transparent;
-      border: none;
-      padding: 2px 4px;
-      margin: -2px -4px;
-      border-radius: 10px;
-      color: #fff;
-      text-align: left;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-    .alga-balance-btn:active { background: rgba(255, 30, 39, 0.1); }
-    .alga-amount {
-      font-size: 34px;
-      font-weight: 900;
-      letter-spacing: -1px;
-      font-variant-numeric: tabular-nums;
-      line-height: 1;
-    }
-    .alga-edit-hint { font-size: 11px; color: var(--muted); font-weight: 600; }
-
-    .alga-quick-col {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 6px;
-    }
-    .alga-tariff-link {
-      background: transparent;
-      border: none;
-      color: var(--muted);
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 4px;
-      cursor: pointer;
-      text-decoration: underline;
-      text-decoration-color: rgba(255, 30, 39, 0.45);
-      text-underline-offset: 2px;
-    }
-
-    /* SCHEDULE */
     .seg {
       display: inline-flex;
       background: #090708;
@@ -1402,31 +1369,61 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       background: transparent;
       border: none;
       color: var(--muted);
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 800;
-      padding: 6px 9px;
-      border-radius: 4px 9px 4px 9px;
+      padding: 6px 8px;
+      border-radius: 4px 8px 4px 8px;
       cursor: pointer;
     }
     .seg button.active {
       background: linear-gradient(135deg, #FF1E27, #8A0010);
       color: #fff;
-      box-shadow: 0 4px 12px -4px rgba(255, 30, 39, 0.85);
     }
+
+    .week-strip {
+      display: none;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 6px;
+      margin-bottom: 11px;
+    }
+    .week-strip.visible { display: grid; }
+    .week-day-btn {
+      background: var(--card-elevated);
+      border: 1px solid var(--border-soft);
+      border-radius: 4px 10px 4px 10px;
+      padding: 7px 2px;
+      color: var(--text-soft);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+      font-variant-numeric: tabular-nums;
+      transition: transform 0.12s ease, border-color 0.15s;
+    }
+    .week-day-btn:active { transform: scale(0.95); }
+    .week-day-btn .wd-name { font-size: 11px; font-weight: 900; text-transform: uppercase; }
+    .week-day-btn .wd-date { font-size: 10px; color: var(--muted); font-weight: 700; }
+    .week-day-btn.today { border-color: rgba(255, 30, 39, 0.55); }
+    .week-day-btn.active {
+      background: linear-gradient(135deg, #FF1E27, #8A0010);
+      border-color: #ff6b72;
+      color: #fff;
+    }
+    .week-day-btn.active .wd-date { color: rgba(255, 255, 255, 0.85); }
 
     .day-banner {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
       margin-bottom: 11px;
-      flex-wrap: wrap;
     }
-    .day-label { font-size: 15px; font-weight: 800; color: #fff; }
+    .day-label { font-size: 15.5px; font-weight: 800; color: #fff; }
 
-    /* Плашка перемены / до начала пары */
+    /* Плашка перемены / до начала урока */
     .break-banner {
-      background: linear-gradient(135deg, rgba(255, 30, 39, 0.14), rgba(26, 19, 22, 0.92));
+      background: linear-gradient(135deg, rgba(255, 30, 39, 0.14), #1A1316);
       border: 1px solid rgba(255, 30, 39, 0.42);
       border-radius: 5px 14px 5px 14px;
       padding: 11px 12px;
@@ -1437,10 +1434,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       justify-content: space-between;
       align-items: center;
       gap: 8px;
-      margin-bottom: 7px;
+      margin-bottom: 4px;
     }
     .break-title {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 800;
       color: var(--text-soft);
       text-transform: uppercase;
@@ -1454,11 +1451,19 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       white-space: nowrap;
     }
 
+    .lessons-anim {
+      animation: cardFadeUp 0.24s ease;
+    }
+    @keyframes cardFadeUp {
+      from { opacity: 0; transform: translateY(7px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
     .lesson-card {
       position: relative;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       padding: 12px 13px;
       border-radius: 5px 14px 5px 14px;
       background: var(--card-elevated);
@@ -1471,10 +1476,16 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       text-decoration: line-through;
       text-decoration-color: rgba(255, 30, 39, 0.55);
     }
+
+    /* Тонкое пульсирующее алое свечение рамки у текущего активного урока */
     .lesson-card.current {
       background: linear-gradient(145deg, rgba(255, 30, 39, 0.16), #171013);
-      border-color: rgba(255, 30, 39, 0.65);
-      box-shadow: 0 0 24px -10px rgba(255, 30, 39, 0.65);
+      border-color: rgba(255, 30, 39, 0.72);
+      animation: activeBorderPulse 2.6s ease-in-out infinite;
+    }
+    @keyframes activeBorderPulse {
+      0%, 100% { border-color: rgba(255, 30, 39, 0.45); box-shadow: 0 0 0 0 rgba(255, 30, 39, 0); }
+      50% { border-color: rgba(255, 30, 39, 0.95); box-shadow: 0 0 14px -2px rgba(255, 30, 39, 0.55); }
     }
 
     .lesson-main { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -1507,7 +1518,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       margin-left: auto;
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
-      box-shadow: 0 0 12px -2px rgba(255, 30, 39, 0.75);
     }
     .lesson-subj { font-size: 14.5px; font-weight: 800; color: var(--text); word-break: break-word; }
     .lesson-marks { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; flex-shrink: 0; }
@@ -1578,24 +1588,21 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       background: linear-gradient(135deg, rgba(255, 30, 39, 0.28), rgba(107, 0, 13, 0.55));
       border-color: var(--crimson);
       color: #fff;
-      box-shadow: 0 0 18px -4px rgba(255, 30, 39, 0.85);
     }
 
-    /* TABS & BOTTOM NAV */
-    .view-panel { display: none; animation: fadeSlide 0.2s ease; }
-    .view-panel.active { display: block; }
-    @keyframes fadeSlide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    /* TABS & BOTTOM NAV (без тяжёлого блюра для 60 FPS) */
+    .view-panel { display: none; }
+    .view-panel.active { display: block; animation: cardFadeUp 0.22s ease; }
 
     .bottom-nav {
       position: fixed; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
       width: calc(100% - 24px); max-width: 496px;
-      background: rgba(18, 14, 16, 0.94);
+      background: #140F12;
       border: 1px solid var(--border);
       border-radius: 8px 22px 8px 22px;
       padding: 6px;
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
-      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85), 0 0 24px -12px rgba(255, 30, 39, 0.55);
+      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.9);
       z-index: 50;
     }
     .nav-item {
@@ -1606,37 +1613,30 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     .nav-item:active { transform: scale(0.95); }
     .nav-item.active {
-      background: linear-gradient(135deg, rgba(255, 30, 39, 0.26), rgba(107, 0, 13, 0.45));
+      background: linear-gradient(135deg, rgba(255, 30, 39, 0.26), rgba(107, 0, 13, 0.48));
       color: #fff;
       box-shadow: inset 0 0 0 1px rgba(255, 30, 39, 0.45);
     }
-    .nav-item.active svg { color: var(--crimson); filter: drop-shadow(0 0 6px rgba(255, 30, 39, 0.8)); }
+    .nav-item.active svg { color: var(--crimson); }
 
-    /* BOTTOM SHEET */
+    /* BOTTOM SHEET (без тяжёлого блюра для 60 FPS) */
     .sheet-backdrop {
-      position: fixed; inset: 0; background: rgba(5, 3, 4, 0.82); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-      opacity: 0; pointer-events: none; transition: opacity 0.24s ease; display: flex; align-items: flex-end; justify-content: center;
+      position: fixed; inset: 0; background: rgba(6, 4, 5, 0.84);
+      opacity: 0; pointer-events: none; transition: opacity 0.22s ease; display: flex; align-items: flex-end; justify-content: center;
       z-index: 100; padding: 0 8px calc(8px + env(safe-area-inset-bottom, 0px));
     }
     .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
     .sheet {
       width: 100%; max-width: 520px; max-height: 84vh; background: var(--card); border: 1px solid var(--border);
       border-radius: 10px 26px 10px 26px; display: flex; flex-direction: column; overflow: hidden;
-      transform: translateY(105%); transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
-      box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.85);
+      transform: translateY(105%); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
     }
     .sheet-backdrop.open .sheet { transform: translateY(0); }
     .sheet-handle { width: 42px; height: 4px; border-radius: 999px; background: rgba(255, 30, 39, 0.5); margin: 10px auto 4px; flex-shrink: 0; }
-    .sheet-head { padding: 8px 18px 14px; border-bottom: 1px solid var(--border-soft); display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.4px; }
+    .sheet-head { padding: 8px 18px 14px; border-bottom: 1px solid var(--border-soft); display: flex; justify-content: space-between; align-items: center; font-size: 14.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.4px; }
     .sheet-close { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border); background: var(--card-elevated); color: var(--text); font-size: 15px; cursor: pointer; }
     .sheet-body { padding: 16px 18px 20px; overflow-y: auto; }
-
-    .input-group { margin-bottom: 14px; }
-    .input-label { display: block; font-size: 12px; font-weight: 800; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
-    .num-input { width: 100%; padding: 13px 14px; border-radius: 5px 14px 5px 14px; border: 1px solid var(--border); background: #090708; color: #fff; font-size: 22px; font-weight: 900; font-variant-numeric: tabular-nums; outline: none; }
-    .num-input:focus { border-color: var(--crimson); box-shadow: 0 0 0 3px rgba(255, 30, 39, 0.22); }
-    .quick-presets { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
-    .preset-btn { background: var(--card-elevated); border: 1px solid var(--border-soft); color: var(--text-soft); border-radius: 4px 9px 4px 9px; padding: 6px 10px; font-size: 12px; font-weight: 800; cursor: pointer; }
 
     .skeleton { height: 58px; border-radius: 5px 14px 5px 14px; background: linear-gradient(90deg, rgba(255,30,39,0.05) 25%, rgba(255,30,39,0.13) 50%, rgba(255,30,39,0.05) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite; margin-bottom: 8px; }
     @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
@@ -1644,12 +1644,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .toast {
       position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: 50%; transform: translate(-50%, -140%);
       background: #140D10; border: 1px solid var(--crimson); color: #fff;
-      padding: 10px 16px; border-radius: 5px 14px 5px 14px; font-size: 13px; font-weight: 800;
-      display: flex; align-items: center; gap: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.8), 0 0 20px -6px rgba(255, 30, 39, 0.7);
-      z-index: 200; transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1); max-width: calc(100% - 28px);
+      padding: 10px 18px; border-radius: 5px 14px 5px 14px; font-size: 13px; font-weight: 800;
+      z-index: 200; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); max-width: calc(100% - 28px);
+      will-change: transform;
     }
     .toast.show { transform: translate(-50%, 0); }
-    .toast-undo { background: var(--crimson-soft); border: 1px solid var(--crimson); color: #ff7b80; border-radius: 4px 8px 4px 8px; padding: 4px 9px; font-size: 12px; font-weight: 800; cursor: pointer; }
+
     .footer-meta { text-align: center; font-size: 11px; color: var(--muted); margin-top: 8px; font-variant-numeric: tabular-nums; font-weight: 600; }
     .empty-state { text-align: center; padding: 20px 10px; color: var(--muted); font-size: 13.5px; font-weight: 600; }
   </style>
@@ -1660,10 +1660,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     <path d="M18 112 C62 84, 118 68, 166 72 L192 22 C200 48, 210 66, 224 76 C256 80, 282 90, 306 102 C276 112, 246 116, 214 114 L236 144 C210 132, 192 122, 174 116 C126 118, 78 124, 38 148 L52 118 L18 112 Z" fill="#FF1E27"/>
   </svg>
 
-  <div class="toast" id="toast">
-    <span id="toastText">Готово</span>
-    <button class="toast-undo" id="toastUndo" style="display:none" onclick="undoAlgaDeduct()">Отменить</button>
-  </div>
+  <div class="toast" id="toast">Готово</div>
 
   <div class="app-shell">
     <!-- TOP BAR -->
@@ -1678,7 +1675,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div>
           <div class="brand-date" id="headerDate">УФА • --:--:--</div>
           <div class="status-line">
-            <span class="pulse-dot" id="netDot"></span>
+            <span class="sonar-wrap" id="netSonar">
+              <span class="sonar-ring"></span>
+              <span class="sonar-ring r2"></span>
+              <span class="pulse-dot"></span>
+            </span>
             <span id="netStatus">Синхронизация...</span>
           </div>
         </div>
@@ -1718,10 +1719,15 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
 
         <div class="progress-wrap">
-          <div class="turbo-track">
-            <div class="turbo-fill" id="busProgressHome">
-              <div class="turbo-plasma"></div>
-              <div class="turbo-tip"></div>
+          <div class="turbo-bar-outer">
+            <svg class="turbo-fin" id="busFinHome" viewBox="0 0 18 12" fill="none" aria-hidden="true">
+              <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
+            </svg>
+            <div class="turbo-track">
+              <div class="turbo-fill" id="busProgressHome">
+                <div class="turbo-plasma"></div>
+                <div class="turbo-tip"></div>
+              </div>
             </div>
           </div>
           <div class="progress-meta">
@@ -1738,35 +1744,24 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- Карта Алга (только ручной ввод) -->
+      <!-- Карта Алга (компактная, ровно 2 кнопки) -->
       <div class="card">
         <div class="alga-gills" aria-hidden="true"><span></span><span></span><span></span></div>
-        <div class="card-head" style="padding-right:34px;">
+        <div class="card-head" style="padding-right:34px;margin-bottom:10px;">
           <span class="card-label">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg>
             КАРТА «АЛГА» __ALGA_MASK__
           </span>
-          <span class="chip">Ручной учёт</span>
-        </div>
-        <div class="alga-top">
-          <button class="alga-balance-btn" onclick="openAlgaEditor()" title="Нажмите, чтобы ввести баланс вручную">
-            <span class="alga-amount" id="algaBalance">— ₽</span>
-            <span class="alga-edit-hint" id="algaHint">✎ Нажмите на сумму для ввода</span>
-          </button>
-          <div class="alga-quick-col">
-            <button class="btn primary" id="btnDeductTrip" onclick="deductAlgaTrip()">−34 ₽</button>
-            <button class="alga-tariff-link" id="btnChangeTariff" onclick="openAlgaEditor(true)">Тариф: 34 ₽</button>
-          </div>
         </div>
         <div class="btn-row">
-          <button class="btn" onclick="copyAlgaNumber()">📋 Скопировать номер</button>
-          <a class="btn" href="https://alga-card.ru/balance/" target="_blank" rel="noopener">Открыть сайт ↗</a>
+          <button class="btn primary" onclick="copyAlgaNumber()">Скопировать карту</button>
+          <a class="btn" href="https://alga-card.ru" target="_blank" rel="noopener">Сайт Алга ↗</a>
         </div>
       </div>
 
-      <!-- Расписание -->
+      <!-- Расписание (Авто | Сегодня | Завтра | Неделя) -->
       <div class="card">
-        <div class="card-head">
+        <div class="sched-head">
           <span class="card-label">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
             РАСПИСАНИЕ
@@ -1775,8 +1770,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <button id="segAuto" class="active" onclick="setDayMode('auto')">Авто</button>
             <button id="segToday" onclick="setDayMode('today')">Сегодня</button>
             <button id="segTomorrow" onclick="setDayMode('tomorrow')">Завтра</button>
+            <button id="segWeek" onclick="setDayMode('week')">Неделя</button>
           </div>
         </div>
+
+        <div class="week-strip" id="weekStrip"></div>
 
         <div class="day-banner">
           <div class="day-label" id="schedDayLabel">Загрузка...</div>
@@ -1848,10 +1846,15 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
 
         <div class="progress-wrap">
-          <div class="turbo-track">
-            <div class="turbo-fill" id="busProgressTab">
-              <div class="turbo-plasma"></div>
-              <div class="turbo-tip"></div>
+          <div class="turbo-bar-outer">
+            <svg class="turbo-fin" id="busFinTab" viewBox="0 0 18 12" fill="none" aria-hidden="true">
+              <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
+            </svg>
+            <div class="turbo-track">
+              <div class="turbo-fill" id="busProgressTab">
+                <div class="turbo-plasma"></div>
+                <div class="turbo-tip"></div>
+              </div>
             </div>
           </div>
           <div class="progress-meta">
@@ -1910,39 +1913,6 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- BOTTOM SHEET: РЕДАКТОР БАЛАНСА И ТАРИФА АЛГА -->
-  <div class="sheet-backdrop" id="sheetAlga" onclick="closeSheetBg(event, 'sheetAlga')">
-    <div class="sheet">
-      <div class="sheet-handle"></div>
-      <div class="sheet-head">
-        <span>💳 КАРТА «АЛГА» __ALGA_MASK__</span>
-        <button class="sheet-close" onclick="closeSheet('sheetAlga')">✕</button>
-      </div>
-      <div class="sheet-body">
-        <div class="input-group">
-          <label class="input-label" for="inputAlgaBalance">Текущий остаток (₽)</label>
-          <input class="num-input" id="inputAlgaBalance" type="number" step="0.01" inputmode="decimal" placeholder="Например: 340" />
-          <div class="quick-presets">
-            <button class="preset-btn" type="button" onclick="addAlgaPreset(100)">+100 ₽</button>
-            <button class="preset-btn" type="button" onclick="addAlgaPreset(300)">+300 ₽</button>
-            <button class="preset-btn" type="button" onclick="addAlgaPreset(500)">+500 ₽</button>
-            <button class="preset-btn" type="button" onclick="addAlgaPreset(1000)">+1000 ₽</button>
-          </div>
-        </div>
-        <div class="input-group">
-          <label class="input-label" for="inputAlgaFare">Стоимость одной поездки (₽)</label>
-          <input class="num-input" id="inputAlgaFare" type="number" step="1" inputmode="decimal" placeholder="34" />
-          <div class="quick-presets">
-            <button class="preset-btn" type="button" onclick="setFarePreset(34)">34 ₽</button>
-            <button class="preset-btn" type="button" onclick="setFarePreset(41)">41 ₽</button>
-            <button class="preset-btn" type="button" onclick="setFarePreset(45)">45 ₽</button>
-          </div>
-        </div>
-        <button class="btn primary" style="width:100%;padding:13px;" onclick="saveAlgaManual()">Сохранить</button>
-      </div>
-    </div>
-  </div>
-
   <script>
     // Расписание отправления автобуса №165 от остановки «Детская библиотека» в сторону Дорогино (UTC+5)
     const BUS_165 = [
@@ -1956,66 +1926,18 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const ALGA_CARD_NUMBER = __ALGA_CARD_JSON__;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v5";
-    const ALGA_STORAGE_KEY = "ufa_alga_state_v5";
+    const STORAGE_KEY = "ufa_widget_cache_v6";
 
     let appData = null;
     let dayMode = "auto";
+    let selectedWeekIso = null;
     let toastTimer = null;
-    let lastUndoBalance = null;
-    let lastGridMinuteKey = "";
 
-    function loadLocalAlgaState() {
-      try {
-        const raw = localStorage.getItem(ALGA_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          return {
-            balance: typeof parsed.balance === "number" ? parsed.balance : null,
-            fare: typeof parsed.fare === "number" && parsed.fare > 0 ? parsed.fare : 34,
-            updatedAt: parsed.updatedAt || null,
-            updatedTs: Number(parsed.updatedTs || 0)
-          };
-        }
-      } catch (e) {}
-      return { balance: null, fare: 34, updatedAt: null, updatedTs: 0 };
-    }
-
-    function saveLocalAlgaState(state) {
-      try { localStorage.setItem(ALGA_STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-    }
-
-    let algaState = loadLocalAlgaState();
-
-    async function persistAlgaToServer(state) {
-      try {
-        await fetch("/api/alga", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            balance: state.balance,
-            fare: state.fare,
-            updated_at: state.updatedAt
-          })
-        });
-      } catch (e) {}
-    }
-
-    function mergeServerAlgaState(srv) {
-      if (!srv || typeof srv !== "object") return;
-      const srvTs = Number(srv.updated_ts || 0);
-      const srvHasBal = typeof srv.balance === "number" && !isNaN(srv.balance);
-      if (srvHasBal && (algaState.balance === null || srvTs > algaState.updatedTs)) {
-        algaState.balance = srv.balance;
-        if (typeof srv.fare === "number" && srv.fare > 0) algaState.fare = srv.fare;
-        algaState.updatedAt = srv.updated_at || algaState.updatedAt;
-        algaState.updatedTs = srvTs;
-        saveLocalAlgaState(algaState);
-      } else if (algaState.balance !== null && !srvHasBal) {
-        persistAlgaToServer(algaState);
-      }
-    }
+    // Кэшированные ключи состояния для 60 FPS (без перерисовки innerHTML каждую секунду)
+    let lastBusStructKey = "";
+    let lastSchedStructKey = "";
+    let activeLessonMeta = null; // { startSec, endSec }
+    let activeBreakMeta = null;  // { startRefSec, nextStartSec }
 
     function getUfaNow() {
       const now = new Date();
@@ -2025,6 +1947,22 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function formatIsoDate(d) {
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function addMinutesHhmm(hhmm, deltaMin) {
+      const parts = String(hhmm || "").split(":").map(Number);
+      if (parts.length !== 2 || isNaN(parts[0]) || isNaN(parts[1])) return hhmm;
+      const total = (parts[0] * 60 + parts[1] + deltaMin) % 1440;
+      return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+    }
+
+    function normalizeLessonTimes(startT, endT) {
+      const s = String(startT || "").trim();
+      let e = String(endT || "").trim();
+      if (s && s !== "00:00" && (!e || e === s || e === "00:00")) {
+        e = addMinutesHhmm(s, 45);
+      }
+      return [s, e];
     }
 
     function formatMinutesRu(mins) {
@@ -2055,12 +1993,16 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return many;
     }
 
-    function formatPairsAndLessons(pairsCount) {
-      if (!pairsCount || pairsCount <= 0) return "нет пар";
-      const lessonsCount = pairsCount * 2;
-      const pWord = pluralRu(pairsCount, "пара", "пары", "пар");
+    // 1 запись в ЭлЖуре = 1 урок (45 мин), 1 пара = 2 урока
+    function formatPairsAndLessons(lessonsCount) {
+      if (!lessonsCount || lessonsCount <= 0) return "нет уроков";
+      const pairs = lessonsCount / 2;
+      const pairsStr = Number.isInteger(pairs) ? String(pairs) : String(pairs);
+      const pWord = Number.isInteger(pairs)
+        ? pluralRu(pairs, "пара", "пары", "пар")
+        : "пары";
       const lWord = pluralRu(lessonsCount, "урок", "урока", "уроков");
-      return `${pairsCount} ${pWord} / ${lessonsCount} ${lWord}`;
+      return `${pairsStr} ${pWord} / ${lessonsCount} ${lWord}`;
     }
 
     function cleanSubjectJs(raw) {
@@ -2074,13 +2016,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
-    function showToast(message, allowUndo = false) {
+    function showToast(message) {
       const el = document.getElementById("toast");
-      document.getElementById("toastText").textContent = message;
-      document.getElementById("toastUndo").style.display = allowUndo ? "inline-block" : "none";
+      el.textContent = message;
       el.classList.add("show");
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove("show"), allowUndo ? 4500 : 2400);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
     }
 
     function switchTab(tab) {
@@ -2096,120 +2037,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function closeSheet(id) { document.getElementById(id).classList.remove("open"); }
     function closeSheetBg(e, id) { if (e.target.id === id) closeSheet(id); }
 
-    /* ==================== АВТОБУС №165 (ДЕТСКАЯ БИБЛИОТЕКА -> ДОРОГИНО) ==================== */
-    function renderBusAndClock() {
-      const ufa = getUfaNow();
-      const hh = String(ufa.getHours()).padStart(2, "0");
-      const mm = String(ufa.getMinutes()).padStart(2, "0");
-      const ss = String(ufa.getSeconds()).padStart(2, "0");
-      const dd = String(ufa.getDate()).padStart(2, "0");
-      const mo = String(ufa.getMonth() + 1).padStart(2, "0");
-      document.getElementById("headerDate").textContent = `${WEEKDAYS_SHORT[ufa.getDay()]}, ${dd}.${mo} • ${hh}:${mm}:${ss}`;
-
-      const nowTotalSec = ufa.getHours() * 3600 + ufa.getMinutes() * 60 + ufa.getSeconds();
-      const upcoming = [];
-      let nextIdx = -1;
-
-      for (let i = 0; i < BUS_165.length; i++) {
-        const t = BUS_165[i];
-        const [bh, bm] = t.split(":").map(Number);
-        const busSec = bh * 3600 + bm * 60;
-        if (busSec >= nowTotalSec) {
-          upcoming.push({ time: t, diffSec: busSec - nowTotalSec, mins: Math.ceil((busSec - nowTotalSec) / 60), sec: busSec });
-          if (nextIdx === -1) nextIdx = i;
-        }
-      }
-
-      let nextTimeText = BUS_165[0];
-      let captionText = "Первый рейс завтра";
-      let cdText = "рейсы завершены";
-      let cdClass = "bus-countdown-pill done";
-      let progressPct = 0;
-      let prevLabel = "Сегодня завершено";
-      let nextLabel = `Детская библ. ${BUS_165[0]}`;
-      let turboFast = false;
-      let upcomingHtml = `<div class="bus-mini-chip" style="grid-column:1/-1;justify-content:center;color:var(--muted);font-size:12.5px;">На сегодня все рейсы выполнены</div>`;
-
-      if (upcoming.length > 0) {
-        const first = upcoming[0];
-        nextTimeText = first.time;
-        captionText = "Ближайший рейс";
-        cdText = first.diffSec <= 0 ? "отправляется" : formatCountdownSec(first.diffSec);
-        turboFast = first.diffSec < 300;
-        cdClass = turboFast ? "bus-countdown-pill soon" : "bus-countdown-pill";
-
-        let prevSec = first.sec - 30 * 60;
-        let prevTimeStr = "—";
-        if (nextIdx > 0) {
-          prevTimeStr = BUS_165[nextIdx - 1];
-          const [ph, pm] = prevTimeStr.split(":").map(Number);
-          prevSec = ph * 3600 + pm * 60;
-        }
-        const span = Math.max(60, first.sec - prevSec);
-        const elapsed = Math.max(0, Math.min(span, nowTotalSec - prevSec));
-        progressPct = Math.max(2, Math.min(100, (elapsed / span) * 100));
-        prevLabel = nextIdx > 0 ? `Пред. ${prevTimeStr}` : "Первый рейс дня";
-        nextLabel = `Детская библ. ${first.time}`;
-
-        const nextTwo = upcoming.slice(1, 3);
-        upcomingHtml = nextTwo.length > 0
-          ? nextTwo.map(x => `<div class="bus-mini-chip"><span class="bus-mini-time">${x.time}</span><span class="bus-mini-in">${formatMinutesRu(x.mins)}</span></div>`).join("")
-          : `<div class="bus-mini-chip" style="grid-column:1/-1;justify-content:center;color:#ff7b80;font-size:12.5px;">Последний рейс на сегодня</div>`;
-      }
-
-      for (const suffix of ["Home", "Tab"]) {
-        document.getElementById(`busCaption${suffix}`).textContent = captionText;
-        document.getElementById(`busNextTime${suffix}`).textContent = nextTimeText;
-        const cdEl = document.getElementById(`busCountdown${suffix}`);
-        cdEl.textContent = cdText;
-        cdEl.className = cdClass;
-        const barEl = document.getElementById(`busProgress${suffix}`);
-        barEl.style.width = `${progressPct.toFixed(1)}%`;
-        barEl.classList.toggle("turbo-fast", turboFast);
-        document.getElementById(`busPrevLabel${suffix}`).textContent = prevLabel;
-        document.getElementById(`busNextLabel${suffix}`).textContent = nextLabel;
-        document.getElementById(`busUpcoming${suffix}`).innerHTML = upcomingHtml;
-      }
-
-      const minuteKey = `${hh}:${mm}`;
-      if (minuteKey !== lastGridMinuteKey) {
-        lastGridMinuteKey = minuteKey;
-        const nextBusStr = nextIdx !== -1 ? BUS_165[nextIdx] : null;
-        const gridHtml = BUS_165.map(t => {
-          const [bh, bm] = t.split(":").map(Number);
-          const busSec = bh * 3600 + bm * 60;
-          let cls = "bus-cell";
-          if (t === nextBusStr) cls += " next";
-          else if (busSec < nowTotalSec) cls += " past";
-          return `<div class="${cls}">${t}</div>`;
-        }).join("");
-        document.getElementById("busGridSheet").innerHTML = gridHtml;
-        document.getElementById("busGridTab").innerHTML = gridHtml;
-      }
-
-      if (appData) renderScheduleOnly();
-    }
-
-    /* ==================== КАРТА АЛГА (ТОЛЬКО РУЧНОЙ УЧЁТ) ==================== */
-    function renderAlga() {
-      const balEl = document.getElementById("algaBalance");
-      const hintEl = document.getElementById("algaHint");
-      document.getElementById("btnDeductTrip").textContent = `−${algaState.fare} ₽`;
-      document.getElementById("btnChangeTariff").textContent = `Тариф: ${algaState.fare} ₽`;
-
-      if (typeof algaState.balance === "number" && !isNaN(algaState.balance)) {
-        balEl.textContent = Number.isInteger(algaState.balance)
-          ? `${algaState.balance} ₽`
-          : `${algaState.balance.toFixed(2)} ₽`;
-        hintEl.textContent = algaState.updatedAt
-          ? `✎ Обновлено вручную в ${algaState.updatedAt}`
-          : "✎ Нажмите на сумму для изменения";
-      } else {
-        balEl.textContent = "— ₽";
-        hintEl.textContent = "✎ Нажмите на сумму, чтобы задать остаток";
-      }
-    }
-
+    /* ==================== КАРТА АЛГА ==================== */
     function copyAlgaNumber() {
       if (!ALGA_CARD_NUMBER) { showToast("Номер карты не задан в ENV"); return; }
       const done = () => showToast("Номер скопирован");
@@ -2237,77 +2065,175 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
-    function openAlgaEditor(focusFare = false) {
-      const balInput = document.getElementById("inputAlgaBalance");
-      const fareInput = document.getElementById("inputAlgaFare");
-      balInput.value = algaState.balance !== null ? String(algaState.balance) : "";
-      fareInput.value = String(algaState.fare);
-      openSheet("sheetAlga");
-      setTimeout(() => (focusFare ? fareInput : balInput).focus(), 220);
-    }
-
-    function addAlgaPreset(amount) {
-      const inp = document.getElementById("inputAlgaBalance");
-      const cur = parseFloat(inp.value.replace(",", ".")) || 0;
-      inp.value = (cur + amount).toFixed(2).replace(/\.00$/, "");
-    }
-
-    function setFarePreset(fare) { document.getElementById("inputAlgaFare").value = String(fare); }
-
-    function saveAlgaManual() {
-      const balRaw = document.getElementById("inputAlgaBalance").value.replace(",", ".").trim();
-      const fareRaw = document.getElementById("inputAlgaFare").value.replace(",", ".").trim();
-      const fareNum = parseFloat(fareRaw);
-      if (!isNaN(fareNum) && fareNum > 0) algaState.fare = Math.round(fareNum * 100) / 100;
-      if (balRaw !== "") {
-        const balNum = parseFloat(balRaw);
-        if (!isNaN(balNum)) {
-          const ufa = getUfaNow();
-          algaState.balance = Math.round(balNum * 100) / 100;
-          algaState.updatedAt = `${String(ufa.getHours()).padStart(2, "0")}:${String(ufa.getMinutes()).padStart(2, "0")}`;
-          algaState.updatedTs = Date.now() / 1000;
+    /* ==================== АВТОБУС №165 (60 FPS — ТОЛЬКО TEXTCONTENT И WIDTH) ==================== */
+    function computeBusState(ufa) {
+      const nowTotalSec = ufa.getHours() * 3600 + ufa.getMinutes() * 60 + ufa.getSeconds();
+      let nextIdx = -1;
+      for (let i = 0; i < BUS_165.length; i++) {
+        const [bh, bm] = BUS_165[i].split(":").map(Number);
+        if (bh * 3600 + bm * 60 >= nowTotalSec) {
+          nextIdx = i;
+          break;
         }
       }
-      saveLocalAlgaState(algaState);
-      persistAlgaToServer(algaState);
-      renderAlga();
-      closeSheet("sheetAlga");
-      showToast("Баланс сохранён");
+      return { nowTotalSec, nextIdx };
     }
 
-    function deductAlgaTrip() {
-      if (algaState.balance === null) { openAlgaEditor(false); showToast("Сначала введите текущий остаток"); return; }
-      lastUndoBalance = algaState.balance;
-      const nextVal = Math.round((algaState.balance - algaState.fare) * 100) / 100;
+    function renderBusStructure(nextIdx, nowTotalSec) {
+      let nextTimeText = BUS_165[0];
+      let captionText = "Первый рейс завтра";
+      let prevLabel = "Сегодня завершено";
+      let nextLabel = `Детская библ. ${BUS_165[0]}`;
+      let upcomingHtml = `<div class="bus-mini-chip" style="grid-column:1/-1;justify-content:center;color:var(--muted);font-size:12.5px;">На сегодня все рейсы выполнены</div>`;
+
+      if (nextIdx !== -1) {
+        const nextTime = BUS_165[nextIdx];
+        nextTimeText = nextTime;
+        captionText = "Ближайший рейс";
+        prevLabel = nextIdx > 0 ? `Пред. ${BUS_165[nextIdx - 1]}` : "Первый рейс дня";
+        nextLabel = `Детская библ. ${nextTime}`;
+
+        const nextTwo = [];
+        for (let j = nextIdx + 1; j < Math.min(BUS_165.length, nextIdx + 3); j++) {
+          const [bh, bm] = BUS_165[j].split(":").map(Number);
+          const mins = Math.ceil((bh * 3600 + bm * 60 - nowTotalSec) / 60);
+          nextTwo.push({ time: BUS_165[j], mins });
+        }
+        upcomingHtml = nextTwo.length > 0
+          ? nextTwo.map(x => `<div class="bus-mini-chip"><span class="bus-mini-time">${x.time}</span><span class="bus-mini-in">${formatMinutesRu(x.mins)}</span></div>`).join("")
+          : `<div class="bus-mini-chip" style="grid-column:1/-1;justify-content:center;color:#ff7b80;font-size:12.5px;">Последний рейс на сегодня</div>`;
+      }
+
+      for (const suffix of ["Home", "Tab"]) {
+        document.getElementById(`busCaption${suffix}`).textContent = captionText;
+        document.getElementById(`busNextTime${suffix}`).textContent = nextTimeText;
+        document.getElementById(`busPrevLabel${suffix}`).textContent = prevLabel;
+        document.getElementById(`busNextLabel${suffix}`).textContent = nextLabel;
+        document.getElementById(`busUpcoming${suffix}`).innerHTML = upcomingHtml;
+      }
+
+      const nextBusStr = nextIdx !== -1 ? BUS_165[nextIdx] : null;
+      const gridHtml = BUS_165.map(t => {
+        const [bh, bm] = t.split(":").map(Number);
+        const busSec = bh * 3600 + bm * 60;
+        let cls = "bus-cell";
+        if (t === nextBusStr) cls += " next";
+        else if (busSec < nowTotalSec) cls += " past";
+        return `<div class="${cls}">${t}</div>`;
+      }).join("");
+      document.getElementById("busGridSheet").innerHTML = gridHtml;
+      document.getElementById("busGridTab").innerHTML = gridHtml;
+    }
+
+    function tickBusFast(ufa) {
+      const { nowTotalSec, nextIdx } = computeBusState(ufa);
+      const minBucket = Math.floor(nowTotalSec / 60);
+      const structKey = `${nextIdx}|${minBucket}`;
+      if (structKey !== lastBusStructKey) {
+        lastBusStructKey = structKey;
+        renderBusStructure(nextIdx, nowTotalSec);
+      }
+
+      let cdText = "рейсы завершены";
+      let cdClass = "bus-countdown-pill done";
+      let pct = 0;
+      let turboFast = false;
+
+      if (nextIdx !== -1) {
+        const [nh, nm] = BUS_165[nextIdx].split(":").map(Number);
+        const nextSec = nh * 3600 + nm * 60;
+        const diffSec = Math.max(0, nextSec - nowTotalSec);
+        cdText = diffSec <= 0 ? "отправляется" : formatCountdownSec(diffSec);
+        turboFast = diffSec < 300;
+        cdClass = turboFast ? "bus-countdown-pill soon" : "bus-countdown-pill";
+
+        let prevSec = nextSec - 30 * 60;
+        if (nextIdx > 0) {
+          const [ph, pm] = BUS_165[nextIdx - 1].split(":").map(Number);
+          prevSec = ph * 3600 + pm * 60;
+        }
+        const span = Math.max(60, nextSec - prevSec);
+        const elapsed = Math.max(0, Math.min(span, nowTotalSec - prevSec));
+        pct = Math.max(2, Math.min(100, (elapsed / span) * 100));
+      }
+
+      const pctStr = `${pct.toFixed(1)}%`;
+      for (const suffix of ["Home", "Tab"]) {
+        const cdEl = document.getElementById(`busCountdown${suffix}`);
+        if (cdEl.textContent !== cdText) cdEl.textContent = cdText;
+        if (cdEl.className !== cdClass) cdEl.className = cdClass;
+
+        const barEl = document.getElementById(`busProgress${suffix}`);
+        barEl.style.width = pctStr;
+        barEl.classList.toggle("turbo-fast", turboFast);
+
+        const finEl = document.getElementById(`busFin${suffix}`);
+        finEl.style.left = pctStr;
+      }
+    }
+
+    /* ==================== РАСПИСАНИЕ (НЕДЕЛЯ + 60 FPS ТАЙМЕР) ==================== */
+    function getSchoolWeekDays(ufa) {
+      // Возвращает 6 дней (Пн–Сб) текущей учебной недели (если воскресенье — следующей недели)
+      const dow = ufa.getDay(); // 0=Вс, 1=Пн..6=Сб
+      const diffToMon = dow === 0 ? 1 : (1 - dow);
+      const monday = new Date(ufa.getFullYear(), ufa.getMonth(), ufa.getDate() + diffToMon);
+      const days = [];
+      for (let i = 0; i < 6; i++) {
+        const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        days.push({
+          iso: formatIsoDate(d),
+          wdShort: WEEKDAYS_SHORT[d.getDay()],
+          ddmm: `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`
+        });
+      }
+      return days;
+    }
+
+    function renderWeekStrip(ufa) {
+      const stripEl = document.getElementById("weekStrip");
+      const show = dayMode === "week";
+      stripEl.classList.toggle("visible", show);
+      if (!show) return;
+
+      const todayIso = formatIsoDate(ufa);
+      const days = getSchoolWeekDays(ufa);
+      if (!selectedWeekIso || !days.some(d => d.iso === selectedWeekIso)) {
+        const matchToday = days.find(d => d.iso === todayIso);
+        selectedWeekIso = matchToday ? matchToday.iso : days[0].iso;
+      }
+
+      stripEl.innerHTML = days.map(d => {
+        let cls = "week-day-btn";
+        if (d.iso === todayIso) cls += " today";
+        if (d.iso === selectedWeekIso) cls += " active";
+        return `
+          <button class="${cls}" onclick="selectWeekDay('${d.iso}')">
+            <span class="wd-name">${d.wdShort}</span>
+            <span class="wd-date">${d.ddmm}</span>
+          </button>
+        `;
+      }).join("");
+    }
+
+    function selectWeekDay(iso) {
+      selectedWeekIso = iso;
+      lastSchedStructKey = "";
       const ufa = getUfaNow();
-      algaState.balance = nextVal;
-      algaState.updatedAt = `${String(ufa.getHours()).padStart(2, "0")}:${String(ufa.getMinutes()).padStart(2, "0")}`;
-      algaState.updatedTs = Date.now() / 1000;
-      saveLocalAlgaState(algaState);
-      persistAlgaToServer(algaState);
-      renderAlga();
-      const fmt = Number.isInteger(nextVal) ? nextVal : nextVal.toFixed(2);
-      showToast(`Списано ${algaState.fare} ₽ • Остаток: ${fmt} ₽`, true);
+      renderWeekStrip(ufa);
+      renderScheduleStructure(ufa, true);
     }
 
-    function undoAlgaDeduct() {
-      if (lastUndoBalance === null) return;
-      algaState.balance = lastUndoBalance;
-      algaState.updatedTs = Date.now() / 1000;
-      lastUndoBalance = null;
-      saveLocalAlgaState(algaState);
-      persistAlgaToServer(algaState);
-      renderAlga();
-      showToast("Списание отменено");
-    }
-
-    /* ==================== РАСПИСАНИЕ (ПАРЫ / УРОКИ + СЕКУНДЫ) ==================== */
     function setDayMode(mode) {
       dayMode = mode;
       document.getElementById("segAuto").classList.toggle("active", mode === "auto");
       document.getElementById("segToday").classList.toggle("active", mode === "today");
       document.getElementById("segTomorrow").classList.toggle("active", mode === "tomorrow");
-      renderScheduleOnly();
+      document.getElementById("segWeek").classList.toggle("active", mode === "week");
+      lastSchedStructKey = "";
+      const ufa = getUfaNow();
+      renderWeekStrip(ufa);
+      renderScheduleStructure(ufa, true);
     }
 
     function selectScheduleDay(schedule, ufa) {
@@ -2322,12 +2248,23 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (iso === tomIso) return `Завтра • ${wd}, ${ddmm}`;
         return `${WEEKDAYS_FULL[dt.getDay()]} • ${ddmm}`;
       };
+
+      if (dayMode === "week") {
+        const days = getSchoolWeekDays(ufa);
+        const iso = (selectedWeekIso && days.some(d => d.iso === selectedWeekIso))
+          ? selectedWeekIso
+          : (days.find(d => d.iso === todayIso)?.iso || days[0].iso);
+        selectedWeekIso = iso;
+        return { dateIso: iso, lessons: schedule[iso] || [], label: labelFor(iso) };
+      }
       if (dayMode === "today") return { dateIso: todayIso, lessons: schedule[todayIso] || [], label: labelFor(todayIso) };
       if (dayMode === "tomorrow") return { dateIso: tomIso, lessons: schedule[tomIso] || [], label: labelFor(tomIso) };
 
       const todayLessons = schedule[todayIso] || [];
       if (todayLessons.length > 0) {
-        const [eh, em] = todayLessons[todayLessons.length - 1].end.split(":").map(Number);
+        const last = todayLessons[todayLessons.length - 1];
+        const [, normEnd] = normalizeLessonTimes(last.start, last.end);
+        const [eh, em] = normEnd.split(":").map(Number);
         if (!isNaN(eh) && ufa.getHours() * 60 + ufa.getMinutes() <= eh * 60 + em) {
           return { dateIso: todayIso, lessons: todayLessons, label: labelFor(todayIso) };
         }
@@ -2350,30 +2287,50 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return "avg-red";
     }
 
-    function renderScheduleOnly() {
+    function computeScheduleStateKey(sel, isToday, nowTotalSec) {
+      if (!sel.lessons.length) return `${sel.dateIso}|empty`;
+      if (!isToday) return `${sel.dateIso}|other|${sel.lessons.length}`;
+      const states = sel.lessons.map(les => {
+        const [s, e] = normalizeLessonTimes(les.start, les.end);
+        const [sh, sm] = s.split(":").map(Number);
+        const [eh, em] = e.split(":").map(Number);
+        if (isNaN(sh) || isNaN(eh)) return "f";
+        const sSec = sh * 3600 + sm * 60, eSec = eh * 3600 + em * 60;
+        if (nowTotalSec > eSec) return "p";
+        if (nowTotalSec >= sSec && nowTotalSec <= eSec) return "c";
+        return "f";
+      }).join("");
+      return `${sel.dateIso}|${states}`;
+    }
+
+    function renderScheduleStructure(ufa, animate = false) {
       if (!appData) return;
-      const ufa = getUfaNow();
       const todayIso = formatIsoDate(ufa);
       const nowTotalSec = ufa.getHours() * 3600 + ufa.getMinutes() * 60 + ufa.getSeconds();
       const schedule = (appData.eljur && appData.eljur.schedule) || {};
       const sel = selectScheduleDay(schedule, ufa);
       const isToday = sel.dateIso === todayIso;
 
-      const countFormatted = formatPairsAndLessons(sel.lessons.length);
-      document.getElementById("schedDayLabel").textContent = sel.lessons.length
-        ? `${sel.label} (${countFormatted})`
-        : sel.label;
-      document.getElementById("schedCountChip").textContent = countFormatted;
+      const structKey = computeScheduleStateKey(sel, isToday, nowTotalSec);
+      if (!animate && structKey === lastSchedStructKey) return;
+      lastSchedStructKey = structKey;
+
+      // Без дубля скобок в заголовке — количество только в красном бейдже!
+      document.getElementById("schedDayLabel").textContent = sel.label;
+      document.getElementById("schedCountChip").textContent = formatPairsAndLessons(sel.lessons.length);
+
+      activeLessonMeta = null;
+      activeBreakMeta = null;
 
       const breakSlot = document.getElementById("breakBannerSlot");
       const listEl = document.getElementById("lessonsList");
       if (!sel.lessons || sel.lessons.length === 0) {
         breakSlot.innerHTML = "";
-        listEl.innerHTML = `<div class="empty-state">На выбранный день занятий нет — режим хищника на паузе 🦈</div>`;
+        listEl.innerHTML = `<div class="empty-state lessons-anim">На выбранный день занятий нет — режим хищника на паузе 🦈</div>`;
         return;
       }
 
-      // Проверяем перемену или время до первой пары (если выбран сегодняшний день)
+      // Проверяем перемену / время до начала первого урока
       let breakHtml = "";
       if (isToday) {
         let inLesson = false;
@@ -2381,11 +2338,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         let nextStartSec = null;
         let nextSubj = "";
         for (const les of sel.lessons) {
-          const [sh, sm] = les.start.split(":").map(Number);
-          const [eh, em] = les.end.split(":").map(Number);
+          const [s, e] = normalizeLessonTimes(les.start, les.end);
+          const [sh, sm] = s.split(":").map(Number);
+          const [eh, em] = e.split(":").map(Number);
           if (isNaN(sh) || isNaN(eh)) continue;
-          const sSec = sh * 3600 + sm * 60;
-          const eSec = eh * 3600 + em * 60;
+          const sSec = sh * 3600 + sm * 60, eSec = eh * 3600 + em * 60;
           if (nowTotalSec >= sSec && nowTotalSec <= eSec) { inLesson = true; break; }
           if (nowTotalSec > eSec) prevEndSec = eSec;
           if (nowTotalSec < sSec && nextStartSec === null) {
@@ -2396,21 +2353,24 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!inLesson && nextStartSec !== null) {
           const leftSec = nextStartSec - nowTotalSec;
           if (prevEndSec !== null || leftSec <= 5400) {
-            const startRef = prevEndSec !== null ? prevEndSec : nextStartSec - 3600;
-            const span = Math.max(60, nextStartSec - startRef);
-            const pct = Math.max(2, Math.min(100, ((nowTotalSec - startRef) / span) * 100));
-            const fastCls = leftSec < 300 ? " turbo-fast" : "";
+            const startRefSec = prevEndSec !== null ? prevEndSec : nextStartSec - 3600;
+            activeBreakMeta = { startRefSec, nextStartSec };
             const titleTxt = prevEndSec !== null ? `Перемена • далее: ${escapeHtml(nextSubj)}` : `До начала: ${escapeHtml(nextSubj)}`;
             breakHtml = `
               <div class="break-banner">
                 <div class="break-top">
                   <span class="break-title">${titleTxt}</span>
-                  <span class="break-timer">${formatCountdownSec(leftSec)}</span>
+                  <span class="break-timer" id="breakTimer">${formatCountdownSec(leftSec)}</span>
                 </div>
-                <div class="turbo-track">
-                  <div class="turbo-fill${fastCls}" style="width:${pct.toFixed(1)}%">
-                    <div class="turbo-plasma"></div>
-                    <div class="turbo-tip"></div>
+                <div class="turbo-bar-outer">
+                  <svg class="turbo-fin" id="breakFin" viewBox="0 0 18 12" fill="none" aria-hidden="true">
+                    <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
+                  </svg>
+                  <div class="turbo-track">
+                    <div class="turbo-fill" id="breakFill">
+                      <div class="turbo-plasma"></div>
+                      <div class="turbo-tip"></div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2420,25 +2380,30 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
       breakSlot.innerHTML = breakHtml;
 
-      listEl.innerHTML = sel.lessons.map((les, idx) => {
+      const animCls = animate ? " lessons-anim" : "";
+      listEl.innerHTML = `<div class="${animCls}">` + sel.lessons.map((les, idx) => {
+        const [startNorm, endNorm] = normalizeLessonTimes(les.start, les.end);
         let state = "future", progressHtml = "", liveBadgeHtml = "";
         if (isToday) {
-          const [sh, sm] = les.start.split(":").map(Number);
-          const [eh, em] = les.end.split(":").map(Number);
+          const [sh, sm] = startNorm.split(":").map(Number);
+          const [eh, em] = endNorm.split(":").map(Number);
           if (!isNaN(sh) && !isNaN(eh)) {
             const sSec = sh * 3600 + sm * 60, eSec = eh * 3600 + em * 60;
             if (nowTotalSec > eSec) state = "past";
             else if (nowTotalSec >= sSec && nowTotalSec <= eSec) {
               state = "current";
-              const leftSec = Math.max(0, eSec - nowTotalSec);
-              const pct = Math.min(100, Math.max(2, ((nowTotalSec - sSec) / Math.max(60, eSec - sSec)) * 100));
-              const fastCls = leftSec < 300 ? " turbo-fast" : "";
-              liveBadgeHtml = `<span class="lesson-live-badge">${formatCountdownSec(leftSec)}</span>`;
+              activeLessonMeta = { startSec: sSec, endSec: eSec };
+              liveBadgeHtml = `<span class="lesson-live-badge" id="activeLessonTimer">${formatCountdownSec(eSec - nowTotalSec)}</span>`;
               progressHtml = `
-                <div class="turbo-track">
-                  <div class="turbo-fill${fastCls}" style="width:${pct.toFixed(1)}%">
-                    <div class="turbo-plasma"></div>
-                    <div class="turbo-tip"></div>
+                <div class="turbo-bar-outer">
+                  <svg class="turbo-fin" id="activeLessonFin" viewBox="0 0 18 12" fill="none" aria-hidden="true">
+                    <path d="M1 11 C6 9, 9 4, 13 1 C12 5, 13 9, 17 11 Z" fill="#FF1E27" stroke="#ffffff" stroke-width="1"/>
+                  </svg>
+                  <div class="turbo-track">
+                    <div class="turbo-fill" id="activeLessonFill">
+                      <div class="turbo-plasma"></div>
+                      <div class="turbo-tip"></div>
+                    </div>
                   </div>
                 </div>
               `;
@@ -2454,7 +2419,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
               <div class="lesson-info">
                 <div class="lesson-meta">
                   <span class="lesson-num">${idx + 1}</span>
-                  <span class="lesson-time">${escapeHtml(les.start)}–${escapeHtml(les.end)}</span>
+                  <span class="lesson-time">${escapeHtml(startNorm)}–${escapeHtml(endNorm)}</span>
                   ${liveBadgeHtml}
                 </div>
                 <div class="lesson-subj">${escapeHtml(cleanSubjectJs(les.subject))}</div>
@@ -2464,7 +2429,56 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
             ${progressHtml}
           </div>
         `;
-      }).join("");
+      }).join("") + `</div>`;
+
+      tickScheduleFast(ufa);
+    }
+
+    function tickScheduleFast(ufa) {
+      if (!appData) return;
+      const nowTotalSec = ufa.getHours() * 3600 + ufa.getMinutes() * 60 + ufa.getSeconds();
+
+      // Проверяем, не сменилась ли текущая пара/перемена (перерисовка только в момент смены статуса)
+      const schedule = (appData.eljur && appData.eljur.schedule) || {};
+      const sel = selectScheduleDay(schedule, ufa);
+      const isToday = sel.dateIso === formatIsoDate(ufa);
+      const keyNow = computeScheduleStateKey(sel, isToday, nowTotalSec);
+      if (keyNow !== lastSchedStructKey) {
+        renderScheduleStructure(ufa, false);
+        return;
+      }
+
+      if (activeLessonMeta) {
+        const leftSec = Math.max(0, activeLessonMeta.endSec - nowTotalSec);
+        const span = Math.max(60, activeLessonMeta.endSec - activeLessonMeta.startSec);
+        const pct = Math.min(100, Math.max(2, ((nowTotalSec - activeLessonMeta.startSec) / span) * 100));
+        const pctStr = `${pct.toFixed(1)}%`;
+        const timerEl = document.getElementById("activeLessonTimer");
+        const fillEl = document.getElementById("activeLessonFill");
+        const finEl = document.getElementById("activeLessonFin");
+        if (timerEl) timerEl.textContent = formatCountdownSec(leftSec);
+        if (fillEl) {
+          fillEl.style.width = pctStr;
+          fillEl.classList.toggle("turbo-fast", leftSec < 300);
+        }
+        if (finEl) finEl.style.left = pctStr;
+      }
+
+      if (activeBreakMeta) {
+        const leftSec = Math.max(0, activeBreakMeta.nextStartSec - nowTotalSec);
+        const span = Math.max(60, activeBreakMeta.nextStartSec - activeBreakMeta.startRefSec);
+        const pct = Math.min(100, Math.max(2, ((nowTotalSec - activeBreakMeta.startRefSec) / span) * 100));
+        const pctStr = `${pct.toFixed(1)}%`;
+        const timerEl = document.getElementById("breakTimer");
+        const fillEl = document.getElementById("breakFill");
+        const finEl = document.getElementById("breakFin");
+        if (timerEl) timerEl.textContent = formatCountdownSec(leftSec);
+        if (fillEl) {
+          fillEl.style.width = pctStr;
+          fillEl.classList.toggle("turbo-fast", leftSec < 300);
+        }
+        if (finEl) finEl.style.left = pctStr;
+      }
     }
 
     function renderGrades() {
@@ -2521,18 +2535,32 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function renderServerData() {
       if (!appData) return;
-      if (appData.alga_state) mergeServerAlgaState(appData.alga_state);
-      renderAlga();
-      renderScheduleOnly();
+      const ufa = getUfaNow();
+      lastSchedStructKey = "";
+      renderWeekStrip(ufa);
+      renderScheduleStructure(ufa, false);
       renderGrades();
       const updTime = appData.updated_at || "--:--:--";
       const updDate = appData.updated_date ? ` (${appData.updated_date})` : "";
       document.getElementById("footerUpdated").textContent = `Последнее обновление: ${updTime}${updDate}`;
     }
 
+    function tickAll1s() {
+      const ufa = getUfaNow();
+      const hh = String(ufa.getHours()).padStart(2, "0");
+      const mm = String(ufa.getMinutes()).padStart(2, "0");
+      const ss = String(ufa.getSeconds()).padStart(2, "0");
+      const dd = String(ufa.getDate()).padStart(2, "0");
+      const mo = String(ufa.getMonth() + 1).padStart(2, "0");
+      document.getElementById("headerDate").textContent = `${WEEKDAYS_SHORT[ufa.getDay()]}, ${dd}.${mo} • ${hh}:${mm}:${ss}`;
+
+      tickBusFast(ufa);
+      tickScheduleFast(ufa);
+    }
+
     async function fetchData(force = false) {
       const btn = document.getElementById("btnRefresh");
-      const dot = document.getElementById("netDot");
+      const sonar = document.getElementById("netSonar");
       const status = document.getElementById("netStatus");
       btn.classList.add("loading");
       try {
@@ -2541,9 +2569,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const data = await resp.json();
         appData = data;
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-        dot.classList.remove("offline", "cached");
+        sonar.classList.remove("offline", "cached");
         if (data.eljur_cached) {
-          dot.classList.add("cached");
+          sonar.classList.add("cached");
           status.textContent = `Кэш сервера • ${data.updated_at || ""}`;
         } else {
           status.textContent = `Онлайн • ${data.updated_at || ""}`;
@@ -2551,8 +2579,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         renderServerData();
         if (force) showToast("Данные обновлены");
       } catch (err) {
-        dot.classList.remove("cached");
-        dot.classList.add("offline");
+        sonar.classList.remove("cached");
+        sonar.classList.add("offline");
         const saved = localStorage.getItem(STORAGE_KEY);
         if (saved) {
           if (!appData) appData = JSON.parse(saved);
@@ -2574,11 +2602,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     try {
       const cachedRaw = localStorage.getItem(STORAGE_KEY);
       if (cachedRaw) { appData = JSON.parse(cachedRaw); renderServerData(); }
-      else { renderAlga(); }
-    } catch (e) { renderAlga(); }
+    } catch (e) {}
 
-    renderBusAndClock();
-    setInterval(renderBusAndClock, 1000);
+    tickAll1s();
+    setInterval(tickAll1s, 1000);
     fetchData(false);
   </script>
 </body>
@@ -2613,7 +2640,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v5";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v6";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -2714,23 +2741,6 @@ async def handle_api_data(request: web.Request) -> web.Response:
     return resp
 
 
-async def handle_api_alga(request: web.Request) -> web.Response:
-    """Сохраняет введённый вручную баланс и тариф карты «Алга» в alga_state.json вне папки app/."""
-    if not _is_authorized(request):
-        return web.json_response({"error": "Forbidden"}, status=403)
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON"}, status=400)
-
-    current = load_alga_state()
-    bal = body.get("balance", current["balance"])
-    fare = body.get("fare", current["fare"])
-    updated_at = body.get("updated_at") or now_ufa().strftime("%H:%M")
-    saved = save_alga_state_file(bal, fare, updated_at=str(updated_at))
-    return web.json_response({"ok": True, "alga_state": saved})
-
-
 async def handle_webhook_update(request: web.Request) -> web.Response:
     """Секретный эндпоинт для мгновенного пулла и рестарта: /webhook/update?key=..."""
     if not UPDATE_WEBHOOK_KEY:
@@ -2811,7 +2821,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v5 (CRIMSON APEX × SHARK TURBO) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v6 (CRIMSON APEX × SHARK TURBO 60 FPS) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -2829,7 +2839,6 @@ def create_app() -> web.Application:
     app.router.add_get(f"/{SECRET_SLUG}", handle_app)
     app.router.add_get(f"/{SECRET_SLUG}/", handle_app)
     app.router.add_get("/api/data", handle_api_data)
-    app.router.add_post("/api/alga", handle_api_alga)
     app.router.add_get("/webhook/update", handle_webhook_update)
     app.router.add_post("/webhook/update", handle_webhook_update)
     app.router.add_get("/manifest.json", handle_manifest)
