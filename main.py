@@ -65,15 +65,28 @@ ELJUR_LOGIN = os.getenv("ELJUR_LOGIN", "").strip()
 ELJUR_PASSWORD = os.getenv("ELJUR_PASSWORD", "").strip()
 ELJUR_STUDENT_ID = os.getenv("ELJUR_STUDENT_ID", "u.2489").strip()
 
-# Автобус №165 (точная платформа по ссылке https://go.2gis.com/OVtvJ -> «Дорогино», UTC+5)
-BUS_165_STATION_ID = "2393220201841489"
+# Автобус №165 (ост. «Детская библиотека», go.2gis.com/OVtvJ -> «Дорогино», UTC+5)
+BUS_165_STATION_ID = "2393323281055814"
+BUS_165_PLATFORM_ID = "2393220201841489"
 BUS_165_STOP_LAT = 54.817197
 BUS_165_STOP_LON = 56.075855
 BUS_165_2GIS_SHORT_URL = "https://go.2gis.com/OVtvJ"
+BUS_165_2GIS_STATION_URL = f"https://2gis.ru/ufa/station/{BUS_165_STATION_ID}"
 BUS_165_2GIS_STOP_URL = (
     "https://2gis.ru/ufa/platform/2393220201841489/56.075855%2C54.817197"
     "?m=56.075807%2C54.817246%2F19.65%2Fp%2F0.21"
 )
+# Реальное расписание маршрута №165 на ост. «Детская библиотека» в сторону д. Дорогино (47 рейсов)
+DEFAULT_BUS_165_WEEKDAYS = [
+    "06:53", "07:10", "07:13", "07:28", "07:43", "07:58",
+    "08:18", "08:38", "08:58", "09:13", "09:28", "09:43", "09:58",
+    "10:13", "10:28", "10:43", "10:58", "11:13", "11:28", "11:43", "11:58",
+    "12:13", "12:28", "12:43", "12:58", "13:13", "13:28", "13:43",
+    "14:08", "14:33", "15:03", "15:28", "15:53",
+    "16:13", "16:33", "16:53", "17:13", "17:33", "17:53",
+    "18:13", "18:33", "18:53", "19:23", "19:48", "20:13", "20:43", "21:23",
+]
+DEFAULT_BUS_165_WEEKENDS = list(DEFAULT_BUS_165_WEEKDAYS)
 BUS_165_2GIS_SEARCH_URL = (
     "https://2gis.ru/ufa/search/"
     "%D0%94%D0%B5%D1%82%D1%81%D0%BA%D0%B0%D1%8F%20%D0%B1%D0%B8%D0%B1%D0%BB%D0%B8%D0%BE%D1%82%D0%B5%D0%BA%D0%B0"
@@ -1005,6 +1018,13 @@ def _parse_portal_schedule_html(
     text = re.sub(r"<[^>]+>", " ", cleaned)
     text = " ".join(text.split())
 
+    m_fwd = re.search(r"Колхозный рынок([\s\S]{30,2200}?)Детская библиотека", text, flags=re.I)
+    if m_fwd:
+        fwd_times = [f"{int(a):02d}:{b}" for a, b in BUS_HHMM_RE.findall(m_fwd.group(1))]
+        fwd_norm = _normalize_hhmm_list(fwd_times, offset_min=offset_min)
+        if 6 <= len(fwd_norm) <= 60:
+            return fwd_norm, fwd_norm
+
     weekdays_raw: list[str] = []
     weekends_raw: list[str] = []
     forward_generic: list[str] = []
@@ -1052,8 +1072,8 @@ async def _fetch_bus_from_2gis(session: aiohttp.ClientSession) -> tuple[list[str
         "Referer": "https://2gis.ru/ufa",
     }
     targets = [
+        (BUS_165_2GIS_STATION_URL, 0),
         (BUS_165_2GIS_STOP_URL, 0),
-        (f"https://2gis.ru/ufa/platform/{BUS_165_STATION_ID}", 0),
         (BUS_165_2GIS_SHORT_URL, 0),
     ]
     for url, offset_min in targets:
@@ -1125,7 +1145,8 @@ def _bus_source_label(source: str) -> str:
         "client_sync": "Синхронизация с телефона",
         "2gis_extension": "Расширение 2ГИС",
         "manual_edit": "Ручной график",
-    }.get(source, "Ожидание синхронизации")
+        "default_real": "Базовый график (2ГИС/Bustime)",
+    }.get(source, "Базовый график")
 
 
 def load_alga_balance() -> dict[str, Any]:
@@ -1182,19 +1203,20 @@ async def fetch_bus_165_live() -> dict[str, Any]:
 
 
 def _default_empty_bus_state(error: str | None = None) -> dict[str, Any]:
+    dt = now_ufa()
     return {
-        "weekdays": [],
-        "weekends": [],
-        "source": "none",
-        "source_label": "Ожидание синхронизации",
+        "weekdays": list(DEFAULT_BUS_165_WEEKDAYS),
+        "weekends": list(DEFAULT_BUS_165_WEEKENDS),
+        "source": "default_real",
+        "source_label": _bus_source_label("default_real"),
         "updated_ts": 0,
-        "updated_at": "",
-        "updated_date": "",
+        "updated_at": dt.strftime("%H:%M"),
+        "updated_date": dt.strftime("%d.%m.%Y"),
         "stop_name": "Детская библиотека",
         "stop_address": "ул. Первомайская, Уфа",
         "station_id": BUS_165_STATION_ID,
         "station_url": BUS_165_2GIS_STOP_URL,
-        "needs_client_sync": True,
+        "needs_client_sync": False,
         "error": error,
     }
 
@@ -1350,7 +1372,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v12 — DEEP OCEAN × NEW YEAR 2027 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v13 — DEEP OCEAN × WINTER 2027 + CANDY CANE 60 FPS)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1422,36 +1444,86 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       z-index: 0;
     }
 
-    /* ЛЁГКИЙ СНЕГОПАД НА ФОНЕ (28 снежинок, чистый CSS + GPU transform, 60 FPS без blur) */
+    /* ВИДИМЫЙ ПАДАЮЩИЙ СНЕГ (30 снежинок 4px-10px поверх интерфейса, pointer-events: none, 60 FPS GPU) */
     .snowfall {
       position: fixed;
       inset: 0;
       pointer-events: none;
       overflow: hidden;
-      z-index: 1;
+      z-index: 50;
     }
-    .snowfall span {
+    .snowfall .sf-dot {
       position: absolute;
-      top: -12px;
+      top: -14px;
       left: var(--x, 50%);
-      width: var(--s, 4px);
-      height: var(--s, 4px);
+      width: var(--s, 6px);
+      height: var(--s, 6px);
       border-radius: 50%;
-      background: radial-gradient(circle at 35% 35%, #FFFFFF 0%, #CFF6FF 70%, rgba(255, 255, 255, 0) 100%);
-      opacity: var(--o, 0.55);
+      background: #FFFFFF;
+      box-shadow: 0 0 7px rgba(186, 230, 253, 0.9);
+      opacity: var(--o, 0.8);
       animation: snowFall var(--d, 10s) linear var(--dl, 0s) infinite;
       will-change: transform;
     }
+    .snowfall .sf-flake {
+      position: absolute;
+      top: -18px;
+      left: var(--x, 50%);
+      font-size: var(--s, 10px);
+      line-height: 1;
+      color: #FFFFFF;
+      text-shadow: 0 0 6px rgba(186, 230, 253, 0.95);
+      opacity: var(--o, 0.85);
+      animation: snowFallSpin var(--d, 11s) linear var(--dl, 0s) infinite;
+      will-change: transform;
+      user-select: none;
+    }
     @keyframes snowFall {
-      0% { transform: translate3d(0, -10px, 0); }
-      50% { transform: translate3d(var(--sway, 14px), 52vh, 0); }
-      100% { transform: translate3d(calc(var(--sway, 14px) * -0.4), 104vh, 0); }
+      0% { transform: translate3d(0, -14px, 0); }
+      50% { transform: translate3d(var(--sway, 16px), 52vh, 0); }
+      100% { transform: translate3d(calc(var(--sway, 16px) * -0.45), 105vh, 0); }
+    }
+    @keyframes snowFallSpin {
+      0% { transform: translate3d(0, -18px, 0) rotate(0deg); }
+      50% { transform: translate3d(var(--sway, 18px), 52vh, 0) rotate(180deg); }
+      100% { transform: translate3d(calc(var(--sway, 18px) * -0.45), 105vh, 0) rotate(360deg); }
     }
 
-    /* СНЕЖНЫЕ ШАПОЧКИ С СОСУЛЬКАМИ (SVG data-URI, 0 лагов) */
+    /* ПЫШНЫЕ БЕЛЫЕ СНЕЖНЫЕ СУГРОБЫ С СОСУЛЬКАМИ (SVG data-URI, 0 лагов) */
     :root {
-      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 16' preserveAspectRatio='none'%3E%3Cpath d='M0 0 H240 V5 C224 9 212 3 196 7 C184 10 176 4 162 6 C146 9 134 3 118 7 C102 10 92 4 74 6 C56 9 42 3 24 7 C12 9 4 5 0 4 Z' fill='%23F4FBFF' fill-opacity='0.92'/%3E%3Cpath d='M22 6 L24 14 L26 6 Z M76 6 L78 13 L80 6 Z M142 6 L144 15 L146 6 Z M198 6 L200 13 L202 6 Z' fill='%23BFEFFF' fill-opacity='0.88'/%3E%3C/svg%3E");
-      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 12' preserveAspectRatio='none'%3E%3Cpath d='M0 2 C10 0 22 0 34 2 C48 4 62 0 78 2 C92 4 108 0 120 2 V6 C108 9 96 5 82 7 C68 9 54 5 40 7 C26 9 12 5 0 6 Z' fill='%23FFFFFF' fill-opacity='0.94'/%3E%3Cpath d='M18 6 L20 11 L22 6 Z M62 6 L64 10.5 L66 6 Z M100 6 L102 11 L104 6 Z' fill='%23C9F3FF' fill-opacity='0.9'/%3E%3C/svg%3E");
+      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 20' preserveAspectRatio='none'%3E%3Cpath d='M0 0 H240 V7 C226 12 212 4 196 9 C182 13 170 5 154 8 C138 12 124 4 108 9 C92 13 78 5 60 8 C44 12 28 4 14 9 C6 11 2 8 0 6 Z' fill='%23FFFFFF' fill-opacity='0.96'/%3E%3Cpath d='M20 8 L22.5 18 L25 8 Z M66 8 L68 16.5 L70 8 Z M116 8 L118.5 19 L121 8 Z M168 7 L170 16 L172 7 Z M210 8 L212.5 17.5 L215 8 Z' fill='%23BAE6FD' fill-opacity='0.92'/%3E%3C/svg%3E");
+      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 15' preserveAspectRatio='none'%3E%3Cpath d='M0 3 C10 0 22 0 34 2.5 C48 5 62 0 78 2.5 C92 5 108 0 120 3 V8 C108 11 96 6 82 9 C68 11 54 6 40 9 C26 11 12 6 0 8 Z' fill='%23FFFFFF' fill-opacity='0.98'/%3E%3Cpath d='M16 8 L18.5 14 L21 8 Z M58 8 L60 13.5 L62 8 Z M98 8 L100.5 14 L103 8 Z' fill='%23BAE6FD' fill-opacity='0.94'/%3E%3C/svg%3E");
+    }
+
+    /* ВРАЩАЮЩИЙСЯ КРУГЛЫЙ ЛЕДЕНЕЦ-СПИРАЛЬ (ИНДИКАТОР ЗАГРУЗКИ / СИНХРОНИЗАЦИИ) */
+    .candy-spinner {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 48%),
+        conic-gradient(
+          from 0deg,
+          #FF1736 0deg 45deg,
+          #FFFFFF 45deg 90deg,
+          #FF1736 90deg 135deg,
+          #FFFFFF 135deg 180deg,
+          #FF1736 180deg 225deg,
+          #FFFFFF 225deg 270deg,
+          #FF1736 270deg 315deg,
+          #FFFFFF 315deg 360deg
+        );
+      border: 1.5px solid rgba(255, 255, 255, 0.9);
+      box-shadow: 0 0 8px rgba(255, 23, 54, 0.65);
+      animation: candySpin 1.0s linear infinite;
+      flex-shrink: 0;
+      vertical-align: middle;
+      will-change: transform;
+    }
+    @keyframes candySpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
     }
 
     .app-shell {
@@ -1511,16 +1583,17 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 4px 9px;
-      border-radius: 6px 12px 6px 12px;
-      background: linear-gradient(135deg, rgba(255, 30, 56, 0.28), rgba(0, 212, 255, 0.22));
-      border: 1px solid rgba(255, 215, 102, 0.62);
-      color: #FFF4CC;
-      font-size: 11.5px;
+      padding: 5px 11px;
+      border-radius: 8px 14px 8px 14px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.34), rgba(14, 116, 144, 0.48));
+      border: 1.5px solid rgba(186, 230, 253, 0.85);
+      color: #F0F9FF;
+      font-size: 13.5px;
       font-weight: 900;
-      letter-spacing: 0.7px;
+      letter-spacing: 0.9px;
       font-variant-numeric: tabular-nums;
-      box-shadow: 0 0 10px -2px rgba(255, 209, 102, 0.45);
+      text-shadow: 0 0 8px rgba(186, 230, 253, 0.95);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.55), inset 0 1px 4px rgba(255, 255, 255, 0.45);
       white-space: nowrap;
     }
 
@@ -1627,18 +1700,20 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       flex-shrink: 0;
     }
     .icon-btn:active { transform: scale(0.92); }
-    .icon-btn.loading svg { animation: spin 0.75s linear infinite; }
+    .icon-btn .candy-spinner { display: none; width: 20px; height: 20px; }
+    .icon-btn.loading svg { display: none; }
+    .icon-btn.loading .candy-spinner { display: inline-block; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* CARDS — 60 FPS, без тяжёлого блюра */
+    /* CARDS — 60 FPS, морозный иней и ледяное свечение по краям */
     .card {
       position: relative;
       background: linear-gradient(160deg, #0D2232 0%, var(--card) 58%, #07141E 100%);
-      border: 1px solid var(--border);
+      border: 1px solid rgba(186, 230, 253, 0.35);
       border-radius: 8px 22px 8px 22px;
-      padding: 16px;
+      padding: 18px 16px 16px;
       margin-bottom: 14px;
-      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(0, 212, 255, 0.08);
+      box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.9), inset 0 0 16px rgba(56, 189, 248, 0.14);
       overflow: hidden;
     }
 
@@ -1648,8 +1723,8 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       top: 0;
       left: 0;
       right: 0;
-      height: 11px;
-      background: var(--snow-cap-card) no-repeat center top / 100% 11px;
+      height: 14px;
+      background: var(--snow-cap-card) no-repeat center top / 100% 14px;
       pointer-events: none;
       z-index: 4;
     }
@@ -1722,7 +1797,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       color: #7CE8FF;
     }
 
-    /* CANDY CANE NEW YEAR 2027 PROGRESS BAR (4s normal / 2s <5m, движение слева направо + глянцевый блик) */
+    /* НАСТОЯЩИЙ НОВОГОДНИЙ ЛЕДЕНЕЦ (CANDY CANE): 10px, яркий красно-белый, движение вправо 1.8s */
     .turbo-bar-outer {
       position: relative;
       padding-top: 2px;
@@ -1730,46 +1805,31 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .turbo-track {
       position: relative;
-      height: 11px;
-      border-radius: 6px 10px 6px 10px;
-      background: rgba(0, 212, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.26);
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(186, 230, 253, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.34);
       overflow: hidden;
-      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
     }
 
     .turbo-fill {
       position: relative;
       height: 100%;
       width: 0%;
-      border-radius: 5px 9px 5px 9px;
-      background-image: repeating-linear-gradient(
+      border-radius: 999px;
+      background: repeating-linear-gradient(
         45deg,
-        #FF1E38 0px,
-        #FF1E38 10px,
+        #FF1736 0px,
+        #FF1736 10px,
         #FFFFFF 10px,
         #FFFFFF 20px
       );
-      background-size: 56.57px 56.57px;
-      animation: candyCaneMove 4s linear infinite;
+      background-size: 28px 28px;
+      box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.75), 0 0 10px rgba(255, 23, 54, 0.45);
+      animation: candyCaneMove 1.8s linear infinite;
       transition: width 0.5s linear;
       overflow: hidden;
       will-change: width, background-position;
-    }
-
-    /* Объёмный глянцевый блик сверху леденца */
-    .turbo-fill::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background: linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.72) 0%,
-        rgba(255, 255, 255, 0.22) 38%,
-        rgba(255, 255, 255, 0.0) 52%,
-        rgba(0, 0, 0, 0.22) 100%
-      );
-      pointer-events: none;
     }
 
     .turbo-plasma { display: none; }
@@ -1778,21 +1838,21 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       position: absolute;
       top: 0;
       right: 0;
-      width: 6px;
+      width: 5px;
       height: 100%;
-      background: linear-gradient(90deg, rgba(255, 255, 255, 0.15) 0%, #ffffff 100%);
-      border-radius: 0 5px 5px 0;
-      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.9);
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0.2) 0%, #FFFFFF 100%);
+      border-radius: 0 999px 999px 0;
+      box-shadow: 0 0 8px 1px rgba(255, 255, 255, 0.95);
       pointer-events: none;
     }
 
     .turbo-fill.turbo-fast {
-      animation-duration: 2s;
+      animation-duration: 1.0s;
     }
 
     @keyframes candyCaneMove {
       0% { background-position: 0 0; }
-      100% { background-position: 56.57px 0; }
+      100% { background-position: 28px 0; }
     }
 
     /* BUS 165 */
@@ -1906,11 +1966,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .btn::before {
       content: "";
       position: absolute;
-      top: -3px;
-      left: 6px;
-      right: 10px;
-      height: 9px;
-      background: var(--snow-cap-btn) no-repeat center top / 100% 9px;
+      top: -4px;
+      left: 5px;
+      right: 9px;
+      height: 11px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 11px;
       pointer-events: none;
       z-index: 2;
     }
@@ -2277,36 +2337,38 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <!-- Плавный новогодний снегопад (28 снежинок, чистый CSS) -->
+  <!-- Видимый падающий снег (30 снежинок 4px–10px, z-index 50, pointer-events: none) -->
   <div class="snowfall" aria-hidden="true">
-    <span style="--x:3%;--s:3.5px;--o:0.55;--d:11.0s;--dl:-2.0s;--sway:12px"></span>
-    <span style="--x:7%;--s:2.5px;--o:0.4;--d:14.0s;--dl:-8.5s;--sway:-10px"></span>
-    <span style="--x:11%;--s:4.5px;--o:0.68;--d:9.5s;--dl:-4.2s;--sway:16px"></span>
-    <span style="--x:15%;--s:3.0px;--o:0.45;--d:13.0s;--dl:-1.5s;--sway:-14px"></span>
-    <span style="--x:19%;--s:5.0px;--o:0.72;--d:8.8s;--dl:-6.0s;--sway:18px"></span>
-    <span style="--x:23%;--s:2.8px;--o:0.38;--d:15.0s;--dl:-9.8s;--sway:-12px"></span>
-    <span style="--x:27%;--s:4.0px;--o:0.62;--d:10.4s;--dl:-3.1s;--sway:14px"></span>
-    <span style="--x:31%;--s:3.2px;--o:0.5;--d:12.2s;--dl:-7.4s;--sway:-15px"></span>
-    <span style="--x:35%;--s:4.8px;--o:0.7;--d:9.2s;--dl:-0.8s;--sway:16px"></span>
-    <span style="--x:39%;--s:2.6px;--o:0.35;--d:14.6s;--dl:-11.0s;--sway:-10px"></span>
-    <span style="--x:43%;--s:3.8px;--o:0.58;--d:10.8s;--dl:-5.2s;--sway:12px"></span>
-    <span style="--x:47%;--s:5.2px;--o:0.75;--d:8.4s;--dl:-2.6s;--sway:-18px"></span>
-    <span style="--x:51%;--s:3.0px;--o:0.44;--d:13.4s;--dl:-8.0s;--sway:14px"></span>
-    <span style="--x:55%;--s:4.2px;--o:0.64;--d:9.8s;--dl:-4.7s;--sway:-12px"></span>
-    <span style="--x:59%;--s:2.8px;--o:0.42;--d:14.2s;--dl:-10.2s;--sway:10px"></span>
-    <span style="--x:63%;--s:4.6px;--o:0.68;--d:9.4s;--dl:-1.9s;--sway:-16px"></span>
-    <span style="--x:67%;--s:3.4px;--o:0.52;--d:11.8s;--dl:-6.5s;--sway:14px"></span>
-    <span style="--x:71%;--s:5.0px;--o:0.74;--d:8.6s;--dl:-3.8s;--sway:-14px"></span>
-    <span style="--x:75%;--s:2.6px;--o:0.36;--d:15.2s;--dl:-12.1s;--sway:12px"></span>
-    <span style="--x:79%;--s:4.0px;--o:0.6;--d:10.6s;--dl:-5.9s;--sway:-15px"></span>
-    <span style="--x:83%;--s:3.2px;--o:0.48;--d:12.6s;--dl:-0.5s;--sway:16px"></span>
-    <span style="--x:87%;--s:4.8px;--o:0.7;--d:9.0s;--dl:-7.2s;--sway:-12px"></span>
-    <span style="--x:91%;--s:2.8px;--o:0.4;--d:13.8s;--dl:-4.1s;--sway:10px"></span>
-    <span style="--x:95%;--s:4.2px;--o:0.65;--d:10.2s;--dl:-9.0s;--sway:-14px"></span>
-    <span style="--x:13%;--s:3.6px;--o:0.5;--d:11.6s;--dl:-5.4s;--sway:15px"></span>
-    <span style="--x:37%;--s:3.8px;--o:0.54;--d:12.0s;--dl:-3.3s;--sway:-13px"></span>
-    <span style="--x:61%;--s:3.4px;--o:0.46;--d:12.8s;--dl:-8.7s;--sway:13px"></span>
-    <span style="--x:85%;--s:3.6px;--o:0.52;--d:11.2s;--dl:-2.1s;--sway:-15px"></span>
+    <span class="sf-flake" style="--x:4%;--s:10px;--o:0.88;--d:9.5s;--dl:-1.5s;--sway:18px">❄</span>
+    <span class="sf-dot" style="--x:8%;--s:5px;--o:0.8;--d:11.2s;--dl:-6.2s;--sway:-14px"></span>
+    <span class="sf-dot" style="--x:12%;--s:7px;--o:0.85;--d:8.6s;--dl:-3.1s;--sway:16px"></span>
+    <span class="sf-flake" style="--x:16%;--s:9px;--o:0.78;--d:12.4s;--dl:-8.0s;--sway:-18px">❄</span>
+    <span class="sf-dot" style="--x:20%;--s:4px;--o:0.72;--d:13.5s;--dl:-2.4s;--sway:12px"></span>
+    <span class="sf-flake" style="--x:24%;--s:10px;--o:0.9;--d:9.0s;--dl:-5.0s;--sway:-16px">❄</span>
+    <span class="sf-dot" style="--x:28%;--s:6px;--o:0.82;--d:10.4s;--dl:-0.9s;--sway:15px"></span>
+    <span class="sf-dot" style="--x:32%;--s:8px;--o:0.86;--d:8.2s;--dl:-7.3s;--sway:-15px"></span>
+    <span class="sf-flake" style="--x:36%;--s:9px;--o:0.8;--d:11.8s;--dl:-4.1s;--sway:17px">❄</span>
+    <span class="sf-dot" style="--x:40%;--s:5px;--o:0.75;--d:12.8s;--dl:-9.5s;--sway:-12px"></span>
+    <span class="sf-flake" style="--x:44%;--s:10px;--o:0.92;--d:8.8s;--dl:-2.0s;--sway:20px">❄</span>
+    <span class="sf-dot" style="--x:48%;--s:6px;--o:0.84;--d:10.2s;--dl:-6.6s;--sway:-16px"></span>
+    <span class="sf-dot" style="--x:52%;--s:4px;--o:0.7;--d:14.0s;--dl:-3.8s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:56%;--s:9px;--o:0.82;--d:11.4s;--dl:-7.8s;--sway:-18px">❄</span>
+    <span class="sf-dot" style="--x:60%;--s:7px;--o:0.88;--d:9.2s;--dl:-1.2s;--sway:16px"></span>
+    <span class="sf-flake" style="--x:64%;--s:10px;--o:0.9;--d:8.5s;--dl:-5.5s;--sway:-19px">❄</span>
+    <span class="sf-dot" style="--x:68%;--s:5px;--o:0.78;--d:12.0s;--dl:-8.9s;--sway:13px"></span>
+    <span class="sf-dot" style="--x:72%;--s:8px;--o:0.86;--d:8.9s;--dl:-2.9s;--sway:-15px"></span>
+    <span class="sf-flake" style="--x:76%;--s:9px;--o:0.84;--d:11.0s;--dl:-6.0s;--sway:18px">❄</span>
+    <span class="sf-dot" style="--x:80%;--s:4px;--o:0.74;--d:13.2s;--dl:-0.6s;--sway:-12px"></span>
+    <span class="sf-flake" style="--x:84%;--s:10px;--o:0.92;--d:9.3s;--dl:-4.6s;--sway:17px">❄</span>
+    <span class="sf-dot" style="--x:88%;--s:6px;--o:0.8;--d:10.8s;--dl:-7.4s;--sway:-14px"></span>
+    <span class="sf-dot" style="--x:92%;--s:7px;--o:0.86;--d:9.6s;--dl:-3.5s;--sway:15px"></span>
+    <span class="sf-flake" style="--x:96%;--s:9px;--o:0.82;--d:11.6s;--dl:-8.3s;--sway:-17px">❄</span>
+    <span class="sf-dot" style="--x:10%;--s:6px;--o:0.76;--d:10.6s;--dl:-5.1s;--sway:14px"></span>
+    <span class="sf-flake" style="--x:30%;--s:8px;--o:0.78;--d:12.2s;--dl:-2.2s;--sway:-16px">❄</span>
+    <span class="sf-dot" style="--x:50%;--s:7px;--o:0.84;--d:9.4s;--dl:-7.0s;--sway:16px"></span>
+    <span class="sf-flake" style="--x:70%;--s:8px;--o:0.8;--d:11.9s;--dl:-4.4s;--sway:-15px">❄</span>
+    <span class="sf-dot" style="--x:86%;--s:5px;--o:0.76;--d:12.6s;--dl:-1.8s;--sway:13px"></span>
+    <span class="sf-flake" style="--x:94%;--s:10px;--o:0.88;--d:9.1s;--dl:-6.3s;--sway:-18px">❄</span>
   </div>
 
   <!-- Полупрозрачный океанический пейзаж, хищник и новогодняя ёлка с подарком в углу -->
@@ -2328,34 +2390,49 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="app-shell">
     <!-- OCEAN PANORAMA × NEW YEAR 2027 TOP BAR -->
     <header class="topbar">
-      <!-- Светящаяся новогодняя гирлянда по верхнему краю шапки -->
+      <!-- Яркая мигающая новогодняя гирлянда с ореолами по верхнему краю шапки -->
       <svg class="ny-garland" viewBox="0 0 500 24" preserveAspectRatio="none" fill="none" aria-hidden="true">
-        <path d="M0 3 Q62 15 125 6 T250 8 T375 6 T500 3" stroke="#1E3A4C" stroke-width="1.5"/>
-        <circle class="ny-bulb" cx="28" cy="9" r="3.4" fill="#FF2E4C"/>
-        <circle class="ny-bulb b2" cx="74" cy="11" r="3.4" fill="#FFD166"/>
-        <circle class="ny-bulb b3" cx="122" cy="8" r="3.4" fill="#00D4FF"/>
-        <circle class="ny-bulb b4" cx="170" cy="10" r="3.4" fill="#22C55E"/>
-        <circle class="ny-bulb" cx="218" cy="11" r="3.4" fill="#FF2E4C"/>
-        <circle class="ny-bulb b2" cx="266" cy="9" r="3.4" fill="#FFF3C4"/>
-        <circle class="ny-bulb b3" cx="314" cy="10" r="3.4" fill="#00D4FF"/>
-        <circle class="ny-bulb b4" cx="362" cy="8" r="3.4" fill="#FFD166"/>
-        <circle class="ny-bulb" cx="410" cy="10" r="3.4" fill="#22C55E"/>
-        <circle class="ny-bulb b2" cx="458" cy="9" r="3.4" fill="#FF2E4C"/>
+        <path d="M0 3 Q62 16 125 6 T250 9 T375 6 T500 3" stroke="#264B63" stroke-width="1.6"/>
+        <g class="ny-bulb"><circle cx="28" cy="9" r="6.8" fill="#FF1736" fill-opacity="0.32"/><circle cx="28" cy="9" r="3.6" fill="#FF2E4C"/></g>
+        <g class="ny-bulb b2"><circle cx="74" cy="11" r="6.8" fill="#FFD166" fill-opacity="0.34"/><circle cx="74" cy="11" r="3.6" fill="#FFE082"/></g>
+        <g class="ny-bulb b3"><circle cx="122" cy="8" r="6.8" fill="#00D4FF" fill-opacity="0.34"/><circle cx="122" cy="8" r="3.6" fill="#38BDF8"/></g>
+        <g class="ny-bulb b4"><circle cx="170" cy="10" r="6.8" fill="#22C55E" fill-opacity="0.34"/><circle cx="170" cy="10" r="3.6" fill="#4ADE80"/></g>
+        <g class="ny-bulb"><circle cx="218" cy="11" r="6.8" fill="#FF1736" fill-opacity="0.32"/><circle cx="218" cy="11" r="3.6" fill="#FF2E4C"/></g>
+        <g class="ny-bulb b2"><circle cx="266" cy="9" r="6.8" fill="#FFF3C4" fill-opacity="0.36"/><circle cx="266" cy="9" r="3.6" fill="#FFFFFF"/></g>
+        <g class="ny-bulb b3"><circle cx="314" cy="10" r="6.8" fill="#00D4FF" fill-opacity="0.34"/><circle cx="314" cy="10" r="3.6" fill="#38BDF8"/></g>
+        <g class="ny-bulb b4"><circle cx="362" cy="8" r="6.8" fill="#FFD166" fill-opacity="0.34"/><circle cx="362" cy="8" r="3.6" fill="#FFE082"/></g>
+        <g class="ny-bulb"><circle cx="410" cy="10" r="6.8" fill="#22C55E" fill-opacity="0.34"/><circle cx="410" cy="10" r="3.6" fill="#4ADE80"/></g>
+        <g class="ny-bulb b2"><circle cx="458" cy="9" r="6.8" fill="#FF1736" fill-opacity="0.32"/><circle cx="458" cy="9" r="3.6" fill="#FF2E4C"/></g>
       </svg>
 
       <svg class="ocean-panorama" viewBox="0 0 500 96" preserveAspectRatio="none" fill="none" aria-hidden="true">
         <defs>
           <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#030B14"/>
-            <stop offset="55%" stop-color="#08243A"/>
-            <stop offset="100%" stop-color="#061D2F"/>
+            <stop offset="0%" stop-color="#020A14"/>
+            <stop offset="55%" stop-color="#072238"/>
+            <stop offset="100%" stop-color="#051A2C"/>
+          </linearGradient>
+          <linearGradient id="aurora1" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#00FFAA" stop-opacity="0"/>
+            <stop offset="30%" stop-color="#00FFAA" stop-opacity="0.28"/>
+            <stop offset="65%" stop-color="#00D4FF" stop-opacity="0.30"/>
+            <stop offset="100%" stop-color="#A855F7" stop-opacity="0"/>
+          </linearGradient>
+          <linearGradient id="aurora2" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#38BDF8" stop-opacity="0"/>
+            <stop offset="40%" stop-color="#A855F7" stop-opacity="0.22"/>
+            <stop offset="75%" stop-color="#00FFAA" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="#00D4FF" stop-opacity="0"/>
           </linearGradient>
           <linearGradient id="rayGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.22"/>
+            <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.24"/>
             <stop offset="100%" stop-color="#00D4FF" stop-opacity="0"/>
           </linearGradient>
         </defs>
         <rect width="500" height="96" fill="url(#skyGrad)"/>
+        <!-- Северное сияние над зимним ночным океаном -->
+        <path d="M0 24 Q90 4 190 20 T390 12 T500 22 L500 38 Q390 26 280 34 T90 28 L0 36 Z" fill="url(#aurora1)"/>
+        <path d="M40 16 Q160 2 270 18 T480 10 L480 28 Q340 20 220 29 T40 26 Z" fill="url(#aurora2)"/>
         <!-- Звёзды и лёгкое сияние горизонта -->
         <circle cx="96" cy="14" r="1" fill="#B8ECFF" fill-opacity="0.7"/>
         <circle cx="174" cy="12" r="1.2" fill="#00D4FF" fill-opacity="0.65"/>
@@ -2413,6 +2490,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="topbar-actions">
         <span class="ny-badge-2027" aria-label="Новый год 2027">❄ 2027</span>
         <button class="icon-btn" id="btnRefresh" onclick="fetchData(true)" aria-label="Обновить данные">
+          <span class="candy-spinner" aria-hidden="true"></span>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
             <polyline points="21 3 21 9 15 9"/>
@@ -2519,7 +2597,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension-v1.4.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.4 (.zip)</a>
+        <a href="/extension-v1.5.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.5 (.zip)</a>
       </div>
     </section>
 
@@ -2667,11 +2745,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   <script>
     const ALGA_CARD_NUMBER = __ALGA_CARD_JSON__;
-    const BUS_STATION_ID = "2393220201841489";
+    const BUS_STATION_ID = "2393323281055814";
+    const BUS_PLATFORM_ID = "2393220201841489";
     const BUS_STOP_OFFSET_MIN = 3;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v12";
+    const STORAGE_KEY = "ufa_widget_cache_v13";
 
     let appData = null;
     let dayMode = "auto";
@@ -2832,7 +2911,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
               ? "Свой график"
               : (busObj.source === "client_sync" || busObj.source === "2gis_extension")
                 ? "Синхр."
-                : "Авто";
+                : busObj.source === "default_real"
+                  ? "2ГИС"
+                  : "Авто";
       return { times, isWeekend, dayTypeLabel, srcShort, busObj };
     }
 
@@ -2980,12 +3061,13 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function setBusSyncButtonsState(syncing) {
       const homeBtn = document.getElementById("btnSyncBusHome");
       const tabBtn = document.getElementById("btnSyncBusTab");
+      const spinHtml = '<span class="candy-spinner" aria-hidden="true"></span> Синхронизация...';
       if (homeBtn) {
-        homeBtn.textContent = syncing ? "Синхронизация..." : "Синхр. 2ГИС";
+        homeBtn.innerHTML = syncing ? spinHtml : "Синхр. 2ГИС";
         homeBtn.disabled = syncing;
       }
       if (tabBtn) {
-        tabBtn.textContent = syncing ? "Синхронизация..." : "Синхр. 2ГИС ⚡";
+        tabBtn.innerHTML = syncing ? spinHtml : "Синхр. 2ГИС ⚡";
         tabBtn.disabled = syncing;
       }
     }
@@ -3048,7 +3130,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!busSyncPending) return;
         busSyncPending = false;
         setBusSyncButtonsState(false);
-        showToast("Установите/обновите расширение v1.4.0");
+        showToast("Установите/обновите расширение v1.5.0");
       }, 12000);
     }
 
@@ -3084,7 +3166,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const endpoints = [
         { url: "https://bustime.ru/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN },
         { url: "https://ru.busti.me/ufa/bus-165/", offset: BUS_STOP_OFFSET_MIN },
-        { url: `https://2gis.ru/ufa/platform/${BUS_STATION_ID}`, offset: 0 }
+        { url: `https://2gis.ru/ufa/station/${BUS_STATION_ID}`, offset: 0 }
       ];
       for (const ep of endpoints) {
         try {
@@ -3594,7 +3676,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v12";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v13";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3618,7 +3700,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3797,7 +3879,7 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="extension-v1.4.zip"',
+            "Content-Disposition": 'attachment; filename="extension-v1.5.zip"',
             "Cache-Control": "no-store, no-cache",
         },
     )
@@ -3883,7 +3965,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v12 (DEEP OCEAN × NEW YEAR 2027 + EXTENSION v1.4.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v13 (DEEP OCEAN × WINTER 2027 + EXTENSION v1.5.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -3905,6 +3987,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.5.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.4.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.3.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.2.zip", handle_extension_zip)

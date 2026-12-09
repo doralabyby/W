@@ -1,12 +1,13 @@
 (() => {
+  const BUS_STATION_ID = "2393323281055814";
   const BUS_PLATFORM_ID = "2393220201841489";
-  const BUS_PLATFORM_URL =
-    "https://2gis.ru/ufa/platform/2393220201841489/56.075855%2C54.817197?m=56.075807%2C54.817246%2F19.65%2Fp%2F0.21";
+  const BUS_STATION_URL = "https://2gis.ru/ufa/station/2393323281055814";
   const IS_AUTOSYNC = location.hash.toLowerCase().includes("autosync");
-  const IS_TARGET_PLATFORM = location.href.includes(BUS_PLATFORM_ID);
+  const IS_TARGET_STOP =
+    location.href.includes(BUS_PLATFORM_ID) || location.href.includes(BUS_STATION_ID);
   if (!IS_AUTOSYNC) return;
-  if (!IS_TARGET_PLATFORM && location.pathname.includes("/platform/")) {
-    location.replace(BUS_PLATFORM_URL + "#autosync");
+  if (!IS_TARGET_STOP && (location.pathname.includes("/platform/") || location.pathname.includes("/station/"))) {
+    location.replace(BUS_STATION_URL + "#autosync");
     return;
   }
 
@@ -39,7 +40,7 @@
       zIndex: "2147483647",
       background: "linear-gradient(135deg, #091924 0%, #004E7C 100%)",
       color: "#EEF9FF",
-      border: "1px solid #00D4FF",
+      border: "1px solid rgba(186, 230, 253, 0.55)",
       borderRadius: "12px",
       padding: "12px 16px",
       fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
@@ -67,11 +68,11 @@
     if (synced) return;
     const wd = normalizeTimes(weekdays || []);
     const we = normalizeTimes(weekends && weekends.length ? weekends : wd);
-    if (wd.length < 4 || wd.length > 48) return;
+    if (wd.length < 4 || wd.length > 60) return;
 
     synced = true;
     chrome.runtime.sendMessage(
-      { type: "SYNC_BUS", weekdays: wd, weekends: we, station_id: BUS_PLATFORM_ID },
+      { type: "SYNC_BUS", weekdays: wd, weekends: we, station_id: BUS_STATION_ID },
       (resp) => {
         if (resp && resp.ok) {
           showOceanToast(`Рейсы №165 синхронизированы (${wd.length})`);
@@ -86,13 +87,11 @@
     );
   }
 
-  // Слушаем результаты от page-world перехватчика (способы 1 и 2: __INITIAL_STATE__, fetch, XHR)
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== MSG_SOURCE) return;
     sendScheduleToServer(event.data.weekdays, event.data.weekends);
   });
 
-  // Способ 3: DOM-парсинг + авто-клик по плашке маршрута 165 на странице платформы 2393220201841489
   function tryClickRoute165Badge() {
     if (clickedRoute165 || synced || !document.body) return;
     const clickables = Array.from(
@@ -116,25 +115,25 @@
     const candidates = [];
     for (const el of blocks) {
       const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      if (!txt || txt.length > 3000) continue;
+      if (!txt || txt.length > 3200) continue;
       const low = txt.toLowerCase();
       const mentions165 = /\b165\b/.test(txt);
       if (!mentions165 && !clickedRoute165) continue;
       if (
-        (low.includes("колхозный рынок") || low.includes("якутова")) &&
+        /(?:до|→|->|-|—)\s*колхозн/i.test(low) &&
         !low.includes("дорогино") &&
-        !low.includes("шакш")
+        !low.includes("якутова") &&
+        !low.includes("иглино")
       ) {
         continue;
       }
       const matches = txt.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
       const norm = normalizeTimes(matches);
-      if (norm.length >= 4 && norm.length <= 48) {
+      if (norm.length >= 4 && norm.length <= 60) {
         candidates.push(norm);
       }
     }
     if (candidates.length > 0) {
-      // Берём самый компактный/точный блок маршрута 165 на платформе, не склеивая всё подряд
       candidates.sort((a, b) => b.length - a.length);
       return { weekdays: candidates[0], weekends: candidates[0] };
     }

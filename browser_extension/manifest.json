@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Ufa Sync v1.4 (New Year 2027)",
-  "version": "1.4.0",
-  "description": "Фоновая синхронизация расписания автобуса №165 (ост. go.2gis.com/OVtvJ → Дорогино) и баланса карты Алга с PWA-сервером.",
+  "name": "Ufa Sync v1.5 (Winter 2027)",
+  "version": "1.5.0",
+  "description": "Фоновая синхронизация расписания автобуса №165 (ост. Детская библиотека, go.2gis.com/OVtvJ → Дорогино) и баланса карты Алга с PWA-сервером.",
   "permissions": [
     "storage",
     "tabs"
