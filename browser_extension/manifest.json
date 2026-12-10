@@ -1,59 +1,37 @@
 {
   "manifest_version": 3,
-  "name": "Ufa Sync v1.7",
-  "version": "1.7.0",
-  "description": "Фоновая синхронизация расписания автобуса №165 (ост. Детская библиотека, go.2gis.com/OVtvJ → Якутова/Дорогино) и баланса карты Алга с PWA-сервером.",
-  "permissions": [
-    "storage",
-    "tabs"
-  ],
+  "name": "Ufa Sync v1.8 (Fluffy Snow)",
+  "version": "1.8.0",
+  "description": "Фоновая синхронизация баланса карты Алга и расписания автобуса №165 (Детская библиотека → Дорогино) с умным слиянием рейсов 2ГИС",
+  "permissions": ["tabs"],
   "host_permissions": [
+    "http://78.154.103.46:11903/*",
     "https://alga-card.ru/*",
-    "https://2gis.ru/*",
-    "https://go.2gis.com/*",
-    "https://*.2gis.com/*",
-    "https://*.2gis.ru/*",
-    "http://78.154.103.46:11903/*"
+    "https://2gis.ru/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "web_accessible_resources": [
     {
-      "resources": [
-        "inject_2gis.js"
-      ],
-      "matches": [
-        "https://2gis.ru/*"
-      ]
+      "resources": ["inject_2gis.js"],
+      "matches": ["https://2gis.ru/*"]
     }
   ],
   "content_scripts": [
     {
-      "matches": [
-        "http://78.154.103.46:11903/*"
-      ],
-      "js": [
-        "content_ufa.js"
-      ],
+      "matches": ["http://78.154.103.46:11903/*"],
+      "js": ["content_ufa.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://alga-card.ru/balance*"],
+      "js": ["content_alga.js"],
       "run_at": "document_idle"
     },
     {
-      "matches": [
-        "https://alga-card.ru/*"
-      ],
-      "js": [
-        "content_alga.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://2gis.ru/*"
-      ],
-      "js": [
-        "content_2gis.js"
-      ],
+      "matches": ["https://2gis.ru/ufa/*"],
+      "js": ["content_2gis.js"],
       "run_at": "document_start"
     }
   ]

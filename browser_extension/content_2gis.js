@@ -18,6 +18,31 @@
   let clickedRoute165 = false;
   let domAttempts = 0;
 
+  function showOceanToast(text) {
+    if (!document.body) return;
+    const existing = document.getElementById("ufa-ext-toast");
+    if (existing) existing.remove();
+    const el = document.createElement("div");
+    el.id = "ufa-ext-toast";
+    el.textContent = text;
+    Object.assign(el.style, {
+      position: "fixed",
+      right: "16px",
+      bottom: "16px",
+      zIndex: "2147483647",
+      background: "linear-gradient(135deg, #061826 0%, #0E3A53 100%)",
+      color: "#EEF9FF",
+      border: "1px solid #38BDF8",
+      borderRadius: "12px",
+      padding: "12px 16px",
+      fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
+      fontSize: "14px",
+      fontWeight: "700",
+      boxShadow: "0 8px 24px rgba(56, 189, 248, 0.3)"
+    });
+    document.body.appendChild(el);
+  }
+
   function injectPageHook() {
     try {
       const s = document.createElement("script");
@@ -46,15 +71,16 @@
     if (synced) return;
     const wd = normalizeExactTimes(weekdays || []);
     const we = normalizeExactTimes(weekends && weekends.length ? weekends : wd);
-    // Отправляем только если есть структурированный список (валидация >= 18 рейсов в background.js)
+    // Принимаем от 4 точных рейсов (ближайшие 6–12 из 2ГИС или полный день) — сервер сделает умное слияние
     if (wd.length < 4) return;
 
     synced = true;
     chrome.runtime.sendMessage(
       { type: "SYNC_BUS", weekdays: wd, weekends: we, station_id: BUS_STATION_ID },
       (resp) => {
-        if (!resp || !resp.ok) {
-          if (resp && resp.partial) return; // background уже закрыл вкладку с уведомлением
+        if (resp && resp.ok) {
+          showOceanToast(`Рейсы №165 синхронизированы (${wd.length})`);
+        } else {
           synced = false;
         }
       }
@@ -108,11 +134,11 @@
       return /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(t);
     });
     const norm = normalizeExactTimes(timeCells.map((el) => el.textContent.trim()));
-    if (norm.length >= 18 && norm.length <= 65) {
+    if (norm.length >= 12 && norm.length <= 80) {
       return { weekdays: norm, weekends: norm };
     }
-    // Если после 12 попыток 2ГИС показывает только 4–17 ближайших рейсов — передаём в background для уведомления
-    if (domAttempts >= 12 && norm.length >= 4 && norm.length < 18) {
+    // Если 2ГИС показывает только ближайшие 4–11 рейсов — передаём сразу после короткого ожидания рендера
+    if (domAttempts >= 3 && norm.length >= 4 && norm.length <= 80) {
       return { weekdays: norm, weekends: norm };
     }
     return null;

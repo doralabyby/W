@@ -1145,12 +1145,37 @@ def load_alga_balance() -> dict[str, Any]:
 
 
 DEFAULT_BUS_165_WEEKDAYS: list[str] = [
-    "07:03", "07:33", "08:03", "08:33", "09:03", "09:38", "10:13",
-    "10:48", "11:23", "11:58", "12:33", "13:08", "13:43", "14:18",
-    "14:53", "15:28", "16:03", "16:38", "17:13", "17:48", "18:18",
-    "18:48", "19:18", "19:48", "20:18", "20:48", "21:23",
+    "07:03",
+    "07:13", "07:28", "07:43", "07:58",
+    "08:13", "08:28", "08:43", "08:58",
+    "09:13", "09:28", "09:43", "09:58",
+    "10:13", "10:28", "10:43", "10:58",
+    "11:13", "11:28", "11:43", "11:58",
+    "12:13", "12:28", "12:43", "12:58",
+    "13:13", "13:28", "13:43", "13:58",
+    "14:13", "14:28", "14:43", "14:58",
+    "15:13", "15:28", "15:43", "15:58",
+    "16:13", "16:28", "16:43", "16:58",
+    "17:13", "17:28", "17:43", "17:58",
+    "18:13", "18:28", "18:43", "18:58",
+    "19:18", "19:48", "20:18", "20:48",
+    "21:23",
 ]
 DEFAULT_BUS_165_WEEKENDS: list[str] = list(DEFAULT_BUS_165_WEEKDAYS)
+
+
+def _merge_bus_schedule(base_times: list[str], incoming_times: list[str]) -> list[str]:
+    """Умное слияние: заменяет отрезок [min(incoming)..max(incoming)] в базовом графике точными рейсами из 2ГИС."""
+    inc_mins = sorted({m for t in incoming_times if (m := _hhmm_to_min(t)) is not None})
+    if not inc_mins:
+        return list(base_times)
+    if len(inc_mins) >= 24:
+        return [f"{m // 60:02d}:{m % 60:02d}" for m in inc_mins]
+    t_min, t_max = inc_mins[0], inc_mins[-1]
+    base_mins = sorted({m for t in base_times if (m := _hhmm_to_min(t)) is not None})
+    kept = [m for m in base_mins if m < t_min or m > t_max]
+    merged = sorted(set(kept) | set(inc_mins))
+    return [f"{m // 60:02d}:{m % 60:02d}" for m in merged]
 
 
 def _hhmm_to_min(hhmm: str) -> int | None:
@@ -1434,7 +1459,7 @@ async def background_updater() -> None:
 
 
 # ==============================================================================
-# HTML / PWA ИНТЕРФЕЙС (v15 — COZY WINTER OCEAN + CANDY CANE 60 FPS)
+# HTML / PWA ИНТЕРФЕЙС (v16 — COZY WINTER OCEAN + FLUFFY SNOW + SMART MERGE)
 # ==============================================================================
 
 INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -1574,10 +1599,10 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       100% { transform: translate3d(calc(var(--sway, 18px) * -0.45), 105vh, 0) rotate(360deg); }
     }
 
-    /* ОБЪЁМНЫЕ ВЕКТОРНЫЕ СУГРОБЫ (#FFFFFF -> #BAE6FD) С ПРОЗРАЧНЫМИ СОСУЛЬКАМИ + МОРОЗНЫЕ УЗОРЫ */
+    /* МНОГОСЛОЙНЫЕ МЯГКИЕ ПУШИСТЫЕ СУГРОБЫ НА КРИВЫХ БЕЗЬЕ (без острых треугольников!) + МОРОЗНЫЕ УЗОРЫ */
     :root {
-      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 22' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='sg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='100%25' stop-color='%23BAE6FD'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 0 H240 V7 C225 13 210 3 194 9 C178 14 166 4 148 9 C130 14 116 3 98 9 C80 14 66 4 48 9 C30 13 14 4 0 8 Z' fill='url(%23sg)' fill-opacity='0.96'/%3E%3Cpath d='M22 9 L24.5 20 L27 9 Z M74 9 L76 18 L78 9 Z M126 9 L128.5 21 L131 9 Z M178 8 L180 17.5 L182 8 Z M214 9 L216.5 19 L219 9 Z' fill='%23BAE6FD' fill-opacity='0.72'/%3E%3C/svg%3E");
-      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='bsg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='100%25' stop-color='%23BAE6FD'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 3 C12 0 26 0 40 3 C54 6 68 0 84 3 C98 5 110 0 120 3 V8 C108 12 94 6 80 9 C66 12 52 6 38 9 C24 12 10 6 0 8 Z' fill='url(%23bsg)' fill-opacity='0.98'/%3E%3Cpath d='M16 8 L18.5 15 L21 8 Z M60 8 L62 14 L64 8 Z M100 8 L102.5 15 L105 8 Z' fill='%23BAE6FD' fill-opacity='0.78'/%3E%3C/svg%3E");
+      --snow-cap-card: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 24' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='csg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='68%25' stop-color='%23F0F9FF'/%3E%3Cstop offset='100%25' stop-color='%23E0F2FE'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 0 H240 V12 C232 18 220 17 210 12 C198 19 182 18 168 11 C154 18 136 18 122 11 C106 18 90 17 76 11 C62 18 44 19 30 12 C18 17 8 18 0 12 Z' fill='%23BAE6FD' fill-opacity='0.92'/%3E%3Cpath d='M0 0 H240 V9 C232 14 221 13 210 9 C198 15 182 14 168 8 C154 14 136 14 122 8 C106 14 90 13 76 8 C62 14 44 15 30 9 C18 13 8 14 0 9 Z' fill='url(%23csg)'/%3E%3Ccircle cx='24' cy='4' r='1.3' fill='%23FFFFFF'/%3E%3Ccircle cx='72' cy='3.5' r='1.1' fill='%23FFFFFF'/%3E%3Ccircle cx='126' cy='4.2' r='1.4' fill='%23FFFFFF'/%3E%3Ccircle cx='178' cy='3.4' r='1.2' fill='%23FFFFFF'/%3E%3Ccircle cx='216' cy='4' r='1.2' fill='%23FFFFFF'/%3E%3C/svg%3E");
+      --snow-cap-btn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 140 20' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='bsg' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='65%25' stop-color='%23F0F9FF'/%3E%3Cstop offset='100%25' stop-color='%23E0F2FE'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M2 12 C0 8 4 3 14 4 C24 1 38 1 48 4 C60 1 78 1 90 4 C102 1 116 1 126 4 C136 3 140 8 138 12 C136 17 128 18 122 14 C112 18 98 17 88 13 C76 18 62 18 50 13 C38 18 24 18 16 14 C10 18 4 17 2 12 Z' fill='%23BAE6FD' fill-opacity='0.94'/%3E%3Cpath d='M3 10 C2 6 6 2 15 3 C25 0.5 38 0.5 48 3.5 C60 0.5 78 0.5 90 3.5 C102 0.5 115 0.5 125 3 C134 2 138 6 137 10 C135 14 128 14.5 122 11 C112 15 98 14 88 10.5 C76 15 62 15 50 10.5 C38 15 24 15 16 11 C10 14.5 5 14 3 10 Z' fill='url(%23bsg)'/%3E%3Ccircle cx='18' cy='4.8' r='1.2' fill='%23FFFFFF'/%3E%3Ccircle cx='46' cy='4.2' r='1' fill='%23FFFFFF'/%3E%3Ccircle cx='72' cy='3.6' r='1.3' fill='%23FFFFFF'/%3E%3Ccircle cx='100' cy='4.4' r='1.1' fill='%23FFFFFF'/%3E%3Ccircle cx='122' cy='4.8' r='1.2' fill='%23FFFFFF'/%3E%3C/svg%3E");
       --frost-corner: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cpath d='M62 2 C46 6 34 16 26 30 M62 2 C54 16 48 28 48 44 M54 10 L44 8 M46 18 L36 16 M38 24 L36 34 M56 22 L62 28' stroke='%23BAE6FD' stroke-opacity='0.28' stroke-width='1.2' stroke-linecap='round'/%3E%3Ccircle cx='50' cy='14' r='1.4' fill='%23E0F2FE' fill-opacity='0.45'/%3E%3Ccircle cx='38' cy='22' r='1.2' fill='%23E0F2FE' fill-opacity='0.35'/%3E%3C/svg%3E");
     }
 
@@ -1803,8 +1828,9 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
       top: 0;
       left: 0;
       right: 0;
-      height: 15px;
-      background: var(--snow-cap-card) no-repeat center top / 100% 15px;
+      height: 17px;
+      background: var(--snow-cap-card) no-repeat center top / 100% 17px;
+      filter: drop-shadow(0 3px 4px rgba(2, 12, 24, 0.5));
       pointer-events: none;
       z-index: 4;
     }
@@ -2068,21 +2094,25 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .btn::before {
       content: "";
       position: absolute;
-      top: -4px;
-      left: 5px;
-      right: 9px;
-      height: 11px;
-      background: var(--snow-cap-btn) no-repeat center top / 100% 11px;
+      top: -6px;
+      left: -2px;
+      right: -2px;
+      height: 14px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 14px;
+      filter: drop-shadow(0 3px 4px rgba(2, 12, 24, 0.5));
       pointer-events: none;
       z-index: 2;
     }
-    .btn:active { transform: scale(0.96); }
+    .btn:hover { background: #122C3F; border-color: rgba(56, 189, 248, 0.45); }
+    .btn:active { transform: scale(0.96); background: #0C2333; }
     .btn:disabled { opacity: 0.65; cursor: wait; }
     .btn.primary {
       background: linear-gradient(135deg, #00B8E6 0%, #00588A 100%);
       border-color: rgba(0, 212, 255, 0.65);
       color: #fff;
     }
+    .btn.primary:hover { background: linear-gradient(135deg, #1CC8F2 0%, #006EA6 100%); }
+    .btn.primary:active { background: linear-gradient(135deg, #009BC4 0%, #004E7C 100%); }
 
     /* SCHEDULE & WEEK BAR */
     .sched-head {
@@ -2120,11 +2150,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .seg button.active::before {
       content: "";
       position: absolute;
-      top: -3px;
-      left: 3px;
-      right: 5px;
-      height: 7px;
-      background: var(--snow-cap-btn) no-repeat center top / 100% 7px;
+      top: -4px;
+      left: -1px;
+      right: -1px;
+      height: 9px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 9px;
+      filter: drop-shadow(0 2px 3px rgba(2, 12, 24, 0.45));
       pointer-events: none;
     }
 
@@ -2395,11 +2426,12 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .nav-item.active::before {
       content: "";
       position: absolute;
-      top: -3px;
-      left: 8px;
-      right: 12px;
-      height: 8px;
-      background: var(--snow-cap-btn) no-repeat center top / 100% 8px;
+      top: -4px;
+      left: 4px;
+      right: 4px;
+      height: 10px;
+      background: var(--snow-cap-btn) no-repeat center top / 100% 10px;
+      filter: drop-shadow(0 2px 3px rgba(2, 12, 24, 0.45));
       pointer-events: none;
     }
     .nav-item.active svg { color: var(--accent); }
@@ -2428,8 +2460,11 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     .toast {
       position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: 50%; transform: translate(-50%, -140%);
-      background: #071926; border: 1px solid var(--accent); color: #fff;
-      padding: 10px 18px; border-radius: 6px 14px 6px 14px; font-size: 13px; font-weight: 800;
+      background: linear-gradient(135deg, #061826 0%, #0E3A53 100%);
+      border: 1px solid #38BDF8;
+      box-shadow: 0 8px 24px rgba(56, 189, 248, 0.3);
+      color: #EEF9FF;
+      padding: 10px 18px; border-radius: 10px 14px 10px 14px; font-size: 13px; font-weight: 800;
       z-index: 200; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); max-width: calc(100% - 28px);
       will-change: transform;
     }
@@ -2698,7 +2733,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <div class="footer-meta" id="footerUpdated">Последнее обновление: --:--:--</div>
       <div style="text-align:center;margin-top:8px;">
-        <a href="/extension-v1.7.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.7 (.zip)</a>
+        <a href="/extension-v1.8.zip" style="font-size:11.5px;color:var(--muted);text-decoration:underline;">Скачать расширение Ufa Sync v1.8 (.zip)</a>
       </div>
     </section>
 
@@ -2851,7 +2886,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const BUS_STOP_OFFSET_MIN = 0;
     const WEEKDAYS_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
     const WEEKDAYS_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-    const STORAGE_KEY = "ufa_widget_cache_v15";
+    const STORAGE_KEY = "ufa_widget_cache_v16";
 
     let appData = null;
     let dayMode = "auto";
@@ -3250,7 +3285,7 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!busSyncPending) return;
         busSyncPending = false;
         setBusSyncButtonsState(false);
-        showToast("Установите/обновите расширение v1.7.0");
+        showToast("Установите/обновите расширение v1.8.0");
       }, 28000);
     }
 
@@ -3272,8 +3307,13 @@ INDEX_HTML_TEMPLATE = r"""<!DOCTYPE html>
         } else {
           fetchData(false);
         }
-        const cnt = event.data.count || (event.data.bus_165 && event.data.bus_165.weekdays && event.data.bus_165.weekdays.length) || 0;
-        showToast(cnt ? `Рейсы №165 обновлены (${cnt})` : "Рейсы №165 синхронизированы");
+        const syncedCnt = event.data.synced_count || event.data.count || 0;
+        const totalCnt = (event.data.bus_165 && event.data.bus_165.weekdays && event.data.bus_165.weekdays.length) || syncedCnt;
+        if (event.data.merged && syncedCnt) {
+          showToast(`2ГИС синхр. (${syncedCnt} ближ. → всего ${totalCnt})`);
+        } else {
+          showToast(totalCnt ? `Рейсы №165 обновлены (${totalCnt})` : "Рейсы №165 синхронизированы");
+        }
       } else {
         showToast(event.data.error || "Ошибка синхронизации №165");
       }
@@ -3799,7 +3839,7 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
 </svg>
 """
 
-SW_JS = """const CACHE_NAME = "ufa-pwa-v15";
+SW_JS = """const CACHE_NAME = "ufa-pwa-v16";
 const APP_SHELL = ["/ufa", "/", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -3823,7 +3863,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip" || url.pathname === "/extension-v1.6.zip" || url.pathname === "/extension-v1.7.zip") return;
+  if (url.pathname === "/extension.zip" || url.pathname === "/extension-v1.2.zip" || url.pathname === "/extension-v1.3.zip" || url.pathname === "/extension-v1.4.zip" || url.pathname === "/extension-v1.5.zip" || url.pathname === "/extension-v1.6.zip" || url.pathname === "/extension-v1.7.zip" || url.pathname === "/extension-v1.8.zip") return;
 
   if (url.pathname === "/api/data") {
     event.respondWith(
@@ -3963,46 +4003,58 @@ async def handle_api_bus_sync(request: web.Request) -> web.Response:
             headers=CORS_HEADERS,
         )
 
-    if src_name != "manual_edit" and not _is_valid_bus_schedule(wd):
-        logger.warning(
-            "[BUS-165] Отклонена неполная синхронизация (source=%s, count=%d): %s",
-            src_name,
-            len(wd),
-            wd[:10],
-        )
-        return web.json_response(
-            {
-                "ok": False,
-                "partial": True,
-                "error": "В 2ГИС показаны только ближайшие рейсы, полный график сохранён",
-            },
-            status=422,
-            headers=CORS_HEADERS,
-        )
-
-    dt = now_ufa()
-    bus_state = {
-        "weekdays": wd,
-        "weekends": we,
-        "source": src_name,
-        "source_label": _bus_source_label(src_name),
-        "updated_ts": dt.timestamp(),
-        "updated_at": dt.strftime("%H:%M"),
-        "updated_date": dt.strftime("%d.%m.%Y"),
-        "stop_name": "Детская библиотека",
-        "stop_address": "ул. Первомайская, Уфа",
-        "station_id": BUS_165_STATION_ID,
-        "station_url": BUS_165_2GIS_STOP_URL,
-        "needs_client_sync": False,
-        "error": None,
-    }
+    merged_mode = False
+    incoming_count = len(wd)
     async with BUS_LOCK:
+        if src_name != "manual_edit" and len(wd) < 24:
+            existing_custom = load_custom_bus_165()
+            base_wd = (
+                existing_custom.get("weekdays")
+                if existing_custom and _is_valid_bus_schedule(existing_custom.get("weekdays"))
+                else list(DEFAULT_BUS_165_WEEKDAYS)
+            )
+            base_we = (
+                existing_custom.get("weekends")
+                if existing_custom and _is_valid_bus_schedule(existing_custom.get("weekends"))
+                else list(DEFAULT_BUS_165_WEEKENDS)
+            )
+            wd = _merge_bus_schedule(base_wd, wd)
+            we = _merge_bus_schedule(base_we, we)
+            merged_mode = True
+
+        dt = now_ufa()
+        bus_state = {
+            "weekdays": wd,
+            "weekends": we,
+            "source": src_name,
+            "source_label": _bus_source_label(src_name),
+            "updated_ts": dt.timestamp(),
+            "updated_at": dt.strftime("%H:%M"),
+            "updated_date": dt.strftime("%d.%m.%Y"),
+            "stop_name": "Детская библиотека",
+            "stop_address": "ул. Первомайская, Уфа",
+            "station_id": BUS_165_STATION_ID,
+            "station_url": BUS_165_2GIS_STOP_URL,
+            "needs_client_sync": False,
+            "error": None,
+        }
         save_json(BUS_CUSTOM_FILE, bus_state)
         cache = load_json(CACHE_FILE, {})
         cache["bus_165"] = bus_state
         save_json(CACHE_FILE, cache)
-    logger.info("[BUS-165] Сохранено расписание в %s: будни=%d, вых=%d", BUS_CUSTOM_FILE.name, len(wd), len(we))
-    return web.json_response({"ok": True, "bus_165": bus_state}, headers=CORS_HEADERS)
+
+    logger.info(
+        "[BUS-165] Сохранено расписание в %s (merged=%s, incoming=%d, total_wd=%d, total_we=%d)",
+        BUS_CUSTOM_FILE.name,
+        merged_mode,
+        incoming_count,
+        len(wd),
+        len(we),
+    )
+    return web.json_response(
+        {"ok": True, "merged": merged_mode, "synced_count": incoming_count, "bus_165": bus_state},
+        headers=CORS_HEADERS,
+    )
 
 
 async def handle_extension_zip(request: web.Request) -> web.Response:
@@ -4019,7 +4071,7 @@ async def handle_extension_zip(request: web.Request) -> web.Response:
         body=buf.getvalue(),
         content_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="extension-v1.7.zip"',
+            "Content-Disposition": 'attachment; filename="extension-v1.8.zip"',
             "Cache-Control": "no-store, no-cache",
         },
     )
@@ -4106,7 +4158,7 @@ async def on_startup(app: web.Application) -> None:
     app["bg_task"] = asyncio.create_task(background_updater())
     app["auto_update_task"] = asyncio.create_task(auto_updater(app))
     logger.info("=" * 60)
-    logger.info("PWA-СЕРВЕР v15 (COZY WINTER OCEAN + EXTENSION v1.7.0) ЗАПУЩЕН!")
+    logger.info("PWA-СЕРВЕР v16 (COZY WINTER OCEAN + FLUFFY SNOW + EXTENSION v1.8.0) ЗАПУЩЕН!")
     logger.info("Откройте в браузере: http://%s:%s/%s", SERVER_IP, SERVER_PORT, SECRET_SLUG)
     logger.info("=" * 60)
 
@@ -4128,6 +4180,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/alga/sync", handle_api_alga_sync)
     app.router.add_options("/api/bus/sync", handle_api_options)
     app.router.add_post("/api/bus/sync", handle_api_bus_sync)
+    app.router.add_get("/extension-v1.8.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.7.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.6.zip", handle_extension_zip)
     app.router.add_get("/extension-v1.5.zip", handle_extension_zip)

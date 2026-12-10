@@ -4,7 +4,7 @@
   let synced = false;
   let submitted = false;
 
-  function showCrimsonToast(text) {
+  function showOceanToast(text) {
     const existing = document.getElementById("ufa-ext-toast");
     if (existing) existing.remove();
     const el = document.createElement("div");
@@ -15,15 +15,15 @@
       right: "16px",
       bottom: "16px",
       zIndex: "2147483647",
-      background: "linear-gradient(135deg, #1A1014 0%, #6B000D 100%)",
-      color: "#F8F5F6",
-      border: "1px solid #FF1E27",
+      background: "linear-gradient(135deg, #061826 0%, #0E3A53 100%)",
+      color: "#EEF9FF",
+      border: "1px solid #38BDF8",
       borderRadius: "12px",
       padding: "12px 16px",
       fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
       fontSize: "14px",
       fontWeight: "700",
-      boxShadow: "0 8px 24px rgba(255, 30, 39, 0.35)"
+      boxShadow: "0 8px 24px rgba(56, 189, 248, 0.3)"
     });
     document.body.appendChild(el);
   }
@@ -99,14 +99,14 @@
     synced = true;
     chrome.runtime.sendMessage({ type: "SYNC_ALGA", balance }, (resp) => {
       if (resp && resp.ok) {
-        showCrimsonToast(`Баланс Алги синхронизирован: ${balance}`);
+        showOceanToast(`Баланс Алги синхронизирован: ${balance}`);
         if (IS_AUTOSYNC) {
           setTimeout(() => {
             chrome.runtime.sendMessage({ type: "CLOSE_TAB" });
           }, 1500);
         }
       } else {
-        showCrimsonToast("Ошибка синхронизации Алги");
+        showOceanToast("Ошибка синхронизации Алги");
       }
     });
   }
